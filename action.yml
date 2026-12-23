@@ -1,0 +1,31 @@
+name: Setup secret-manager
+description: Install the secret-manager CLI and add it to PATH
+inputs:
+  version:
+    description: Version to install. Defaults to the version this action is pinned to.
+    default: ""
+  token:
+    description: Token that can read lukeshay/secret-manager. Only needed while that repo is private.
+    default: ""
+outputs:
+  version:
+    description: The installed version
+    value: ${{ steps.install.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: sh
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_TOKEN: ${{ inputs.token }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -eu
+        version=$INPUT_VERSION
+        if [ -z "$version" ]; then version=$(sed -n 's/^    version: "\(.*\)"$/\1/p' "$ACTION_PATH/package.blood"); fi
+        [ "$version" != latest ] || version=
+        dir=$RUNNER_TEMP/secret-manager/bin
+        GITHUB_TOKEN=$INPUT_TOKEN SECRET_MANAGER_VERSION=$version SECRET_MANAGER_DIR=$dir sh "$ACTION_PATH/install.sh"
+        echo "$dir" >> "$GITHUB_PATH"
+        echo "version=$("$dir/secret-manager" --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"

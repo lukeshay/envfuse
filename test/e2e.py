@@ -4,7 +4,7 @@
 Every credential scenario runs through both botocore and secret-manager, and both must pick the same
 access key. The fake checks each SigV4 signature with botocore's signer and each DPoP proof.
 
-    pip install botocore awscrt cryptography
+    pip install -r test/requirements.txt
     blood build sm.main -o ./secret-manager && python3 test/e2e.py
 """
 import base64, datetime, hashlib, json, os, re, shutil, stat, subprocess, sys, tempfile, threading
@@ -398,8 +398,9 @@ def cli():
     check("command arguments are untouched", r.stdout == "--var a b\n", r)
     r = go(CONFIG, ["--var", "stage=dev", "--", "no-such-command"])
     check("command not found is 127", r.returncode == 127, r)
-    r = go(CONFIG, ["--var", "stage=dev", "--", "sh", "-c", "grep -E 'SigIgn|SigBlk' /proc/self/status; ls /proc/self/fd | wc -l"])
-    check("child gets clean signals and descriptors", r.stdout.split() == ["SigBlk:", "0" * 16, "SigIgn:", "0" * 16, "4"], r)
+    if sys.platform == "linux":
+        r = go(CONFIG, ["--var", "stage=dev", "--", "sh", "-c", "grep -E 'SigIgn|SigBlk' /proc/self/status; ls /proc/self/fd | wc -l"])
+        check("child gets clean signals and descriptors", r.stdout.split() == ["SigBlk:", "0" * 16, "SigIgn:", "0" * 16, "4"], r)
     for name, bad, why in [
         ("unknown key", {"env": {}, "sources": {}}, 'unknown key "sources"'),
         ("typo in entry", {"env": {"A": {"from": "ssm:///a", "optonal": True}}}, 'unknown key "optonal"'),

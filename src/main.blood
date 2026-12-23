@@ -1,6 +1,9 @@
 /// secret-manager: load secrets into environment variables, then become another command.
 namespace sm
 
+/// Set by `scripts/release.py`, along with `package.blood`.
+const VERSION: str = "0.1.0"
+
 const USAGE: str = """
 Usage: secret-manager [options] -- <command> [args...]
 
@@ -89,7 +92,7 @@ pub fn load(a: Args) -> Vec<(str, str)> needs { Host } fails { Error } {
 priv fn run() -> u8 needs { Host, std.sys.ProcSys } fails { Error } {
     let a = parse_args(std.os.args())?
     if a.help { std.sys.Stdio.write_out("$USAGE\n") ?? (); return 0 }
-    if a.version { std.sys.Stdio.write_out("secret-manager 0.1.0\n") ?? (); return 0 }
+    if a.version { std.sys.Stdio.write_out("secret-manager $VERSION\n") ?? (); return 0 }
     if a.command.is_empty() { fail err("no command given; see secret-manager --help") }
     let added = load(a)?
     let env = std.sys.Env.snapshot()

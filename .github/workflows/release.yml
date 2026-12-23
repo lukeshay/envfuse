@@ -1,0 +1,124 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, such as 1.0.0. Leave empty to work it out from the commits.
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency: release
+
+env:
+  BLOOD_VERSION: 0.0.19
+
+jobs:
+  plan:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 test/release_test.py
+      - id: plan
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          version=$(scripts/release.py plan --version "$VERSION")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing v$version" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: plan
+    strategy:
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { name: macos-arm64, os: macos-15, target: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # Run on any CPU of the architecture, not just recent ones.
+      BLOOD_CPU: generic
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-dev
+      - name: Install Blood
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+          sh "$RUNNER_TEMP/blood.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: scripts/release.py apply "$VERSION"
+      - run: blood test
+      - run: blood build sm.main --target ${{ matrix.target }} -o ./secret-manager
+      - name: Test the binary
+        run: |
+          test "$(./secret-manager --version)" = "secret-manager $VERSION"
+          pip install -q -r test/requirements.txt
+          python3 test/e2e.py ./secret-manager
+      - run: tar -czf secret-manager-${{ matrix.name }}.tar.gz secret-manager LICENSE README.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: secret-manager-${{ matrix.name }}
+          path: secret-manager-${{ matrix.name }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ needs.plan.outputs.version }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: secret-manager-*
+          merge-multiple: true
+      - name: Commit the version and changelog
+        run: |
+          scripts/release.py apply "$VERSION" --notes "$RUNNER_TEMP/notes.md"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md package.blood src/main.blood
+          git commit -m "chore(release): $TAG"
+          git tag "$TAG"
+      - name: Draft the release
+        run: |
+          cp install.sh dist/
+          (cd dist && sha256sum -- * > ../checksums.txt && mv ../checksums.txt .)
+          gh release create "$TAG" --draft --target "$BRANCH" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" dist/*
+      # Refused as a whole if the branch moved during the build.
+      - name: Push the commit and tag
+        run: git push --atomic origin "HEAD:refs/heads/$BRANCH" "refs/tags/$TAG"
+      - name: Publish the release
+        run: gh release edit "$TAG" --draft=false --latest
+      - name: Drop the draft if it was not published
+        if: failure()
+        run: |
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] && ! git ls-remote --exit-code origin "refs/tags/$TAG"; then
+            gh release delete "$TAG" --yes
+          fi
