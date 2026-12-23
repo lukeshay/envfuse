@@ -56,14 +56,10 @@ jobs:
           path: envfuse-${{ matrix.name }}.tar.gz
           if-no-files-found: error
 
-  # Blood's compiler doesn't run on these platforms, so they're compiled on Linux, then linked and
-  # tested on the real thing.
-  compile:
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [macos-x64, windows-x64]
-    name: compile (${{ matrix.target }})
+  # Blood's compiler doesn't run on Windows, so this is compiled on Linux, then linked and tested on
+  # the real thing.
+  windows-compile:
+    name: compile (windows-x64)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -76,31 +72,17 @@ jobs:
       - uses: ./.github/actions/setup-blood
       - run: blood pkg fetch
       - run: blood run scripts/release.blood -- stamp "$VERSION"
-      - run: blood build envfuse.main --target ${{ matrix.target }} --emit ir -o ./out
-      # Intel Macs can't express Blood's offsets between functions in separate object files.
-      - if: matrix.target == 'macos-x64'
-        run: |
-          sudo apt-get update -q && sudo apt-get install -y -q clang-18 llvm-18
-          llvm-link-18 out/*.ll -o one.bc
-          read -ra cflags <<< "$(sed -n 's/^cflags: //p' out/MANIFEST.txt)"
-          clang-18 "${cflags[@]}" -c one.bc -o one.o
-          rm out/* && mv one.o out/
+      - run: blood build envfuse.main --target windows-x64 --emit ir -o ./out
       - uses: actions/upload-artifact@v7
         with:
-          name: compiled-${{ matrix.target }}
+          name: compiled-windows-x64
           path: out
           if-no-files-found: error
 
-  finish:
-    needs: compile
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: macos-x64, os: macos-15-intel, archive: envfuse-macos-x64.tar.gz }
-          - { name: windows-x64, os: windows-2025, archive: envfuse-windows-x64.zip }
-    name: finish (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
+  windows:
+    needs: windows-compile
+    name: build (windows-x64)
+    runs-on: windows-2025
     timeout-minutes: 30
     defaults:
       run:
@@ -117,11 +99,9 @@ jobs:
           python-version: "3.13"
       - uses: actions/download-artifact@v8
         with:
-          name: compiled-${{ matrix.name }}
+          name: compiled-windows-x64
           path: out
-      - if: runner.os == 'macOS'
-        run: clang out/one.o -o envfuse
-      - if: runner.os == 'Windows'
+      - name: Link
         shell: pwsh
         run: |
           ./out/bootstrap.ps1
@@ -129,15 +109,13 @@ jobs:
       - name: Test the binary
         run: |
           test "$(./envfuse version | tr -d '\r')" = "envfuse $VERSION"
-          python -m pip install -q -r test/requirements.txt
+          pip install -q -r test/requirements.txt
           python test/e2e.py ./envfuse
-      - if: inputs.version && runner.os == 'macOS'
-        run: tar -czf ${{ matrix.archive }} envfuse LICENSE README.md
-      - if: inputs.version && runner.os == 'Windows'
-        run: 7z a ${{ matrix.archive }} envfuse.exe LICENSE README.md
+      - if: inputs.version
+        run: 7z a envfuse-windows-x64.zip envfuse.exe LICENSE README.md
       - if: inputs.version
         uses: actions/upload-artifact@v7
         with:
-          name: envfuse-${{ matrix.name }}
-          path: ${{ matrix.archive }}
+          name: envfuse-windows-x64
+          path: envfuse-windows-x64.zip
           if-no-files-found: error

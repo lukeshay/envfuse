@@ -57,6 +57,7 @@ main() {
     case $(uname -m) in x86_64 | amd64) arch=x64 ;; aarch64 | arm64) arch=arm64 ;; *) die "unsupported CPU $(uname -m)" ;; esac
     # Under Rosetta, uname says x86_64 on Apple silicon.
     if [ $os = macos ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then arch=arm64; fi
+    [ $os-$arch != macos-x64 ] || die "Intel Macs are not supported"
 
     host=${ENVFUSE_HOST:-https://github.com}
     if [ -n "$version" ]; then

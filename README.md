@@ -33,7 +33,7 @@ irm https://github.com/lukeshay/envfuse/releases/latest/download/install.ps1 | i
 
 This installs to `%LOCALAPPDATA%\Programs\envfuse` and adds it to your `PATH`. Set `$env:ENVFUSE_VERSION` or `$env:ENVFUSE_DIR` first to choose the version or folder.
 
-There are builds for x64 and arm64 on Linux and macOS, and for x64 on Windows. Blood's Windows support is experimental.
+There are builds for Linux (x64, arm64), macOS on Apple silicon, and Windows (x64). Blood's Windows support is experimental.
 
 ## Quick start
 
