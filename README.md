@@ -1,142 +1,256 @@
 # envfuse
 
-Fuses secrets into the environment: loads them as variables, then runs a command with them. Written in [Blood](https://blood-lang.org), with no AWS CLI or SDK.
+Run any command with its secrets loaded as environment variables. You list the variables in a JSON file, and envfuse fetches them from AWS SSM Parameter Store, sets them, and starts your command.
 
 ```sh
 envfuse --var env=dev -- npm start
 ```
 
+Secrets are never written to disk. envfuse is a single binary that doesn't need the AWS CLI.
+
 > [!WARNING]
-> Blood is pre-alpha and its TLS and cryptography are unaudited. This tool uses both to fetch secrets.
+> envfuse is written in [Blood](https://blood-lang.org), which is pre-alpha. It fetches secrets using Blood's TLS and cryptography, which haven't been audited.
 
 ## Install
 
-Linux (x64, arm64) and macOS (Apple silicon):
+On Linux (x64, arm64) or macOS (Apple silicon):
 
 ```sh
 curl -fsSL https://github.com/lukeshay/envfuse/releases/latest/download/install.sh | sh
 ```
 
-It installs to `~/.local/bin`. Add `-s -- --version 0.1.0 --dir /usr/local/bin` after `sh` to change the version or folder.
+This installs to `~/.local/bin`. To choose the version or folder:
 
-In GitHub Actions:
-
-```yaml
-- uses: lukeshay/envfuse@v0.1.0
-- run: envfuse --var env=dev -- npm run deploy
+```sh
+curl -fsSL https://github.com/lukeshay/envfuse/releases/latest/download/install.sh | sh -s -- --version 0.1.0 --dir /usr/local/bin
 ```
 
-The action installs the version it's pinned to; `with: version:` picks another, or `latest`.
+## Quick start
 
-While this repo is private, `curl` can't reach the script without a token. From a clone, run `GITHUB_TOKEN=$(gh auth token) ./install.sh`. The action needs `with: token:` and only works in repos that this one shares its actions with.
+1. Create `envfuse.json` in your project:
+
+   ```json
+   {
+     "$schema": "https://github.com/lukeshay/envfuse/releases/latest/download/envfuse.schema.json",
+     "vars": {
+       "env": { "from": [{ "env": "ENVIRONMENT" }, { "value": "dev" }] }
+     },
+     "defaults": { "ssm": { "region": "us-east-1" } },
+     "env": {
+       "DATABASE_URL": "ssm:///app/{env}/DATABASE_URL",
+       "LOG_LEVEL": { "default": "info" }
+     }
+   }
+   ```
+
+2. Run your command after `--`:
+
+   ```sh
+   envfuse -- npm start
+   ```
+
+`npm start` now sees `DATABASE_URL`, read from `/app/dev/DATABASE_URL`, and `LOG_LEVEL`.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `envfuse [options] -- <command> [args...]` | Loads the variables, then runs the command |
+| `envfuse schema` | Prints the JSON Schema for `envfuse.json` |
+| `envfuse version` | Prints the version (also `--version`) |
+| `envfuse help` | Prints the help (also `--help`, `-h`) |
+
+| Option | What it does |
+|---|---|
+| `-c`, `--config <path>` | Uses this config file. By default, envfuse looks for `envfuse.json` in the current folder, then each parent |
+| `--var <name=value>` | Sets a var that the config declares. Repeat it to set more |
+| `--profile <name>` | Uses this AWS profile, ignoring any AWS credentials in the environment |
+
+Your command replaces the envfuse process, so signals, input, output and the exit code all behave as if you'd run it directly. If envfuse fails first, it exits with 1, or with 127 if it can't find the command.
 
 ## Config
 
-`envfuse.json` is found in the current folder or a parent; `--config` picks another. [`examples/envfuse.json`](examples/envfuse.json) shows every feature.
+[`examples/envfuse.json`](examples/envfuse.json) shows every feature. Set `$schema`, as in the quick start, to get completion and checks in your editor.
+
+### `env`: the variables to set
+
+Each value is either where to find it, or an object:
 
 ```json
 {
-  "vars": {
-    "env": { "type": "string", "from": [{ "env": "ENVIRONMENT" }, { "file": ".environment" }] },
-    "ci": { "type": "boolean", "from": [{ "env": "CI" }, { "value": false }] },
-    "logLevel": { "from": [{ "value": "info" }] }
-  },
-  "defaults": { "ssm": { "region": "us-west-2" } },
   "env": {
-    "STRIPE_API_KEY": "ssm:///app/{env}/STRIPE_API_KEY",
-    "GITHUB_TOKEN": { "from": "ssm:///app/{env}/GITHUB_TOKEN", "optional": "{!ci}" },
-    "LOG_LEVEL": { "from": "ssm:///app/{env}/LOG_LEVEL", "default": "{logLevel}" }
+    "API_KEY": "ssm:///app/API_KEY",
+    "SENTRY_DSN": { "from": "ssm:///app/SENTRY_DSN", "optional": true },
+    "LOG_LEVEL": { "from": "ssm:///app/LOG_LEVEL", "default": "info" },
+    "PORT": { "default": 3000 }
   }
 }
 ```
 
-**`vars`**: `--var name=value` wins, then the first `from` source with a value. Types are `string` (the default), `number` and `boolean` (`false`, `0`, `no` and `off` are false, anything else is true). `file` paths are relative to the config file. Empty variables and files count as unset.
+| Key | Default | Meaning |
+|---|---|---|
+| `from` | | Where to find the value |
+| `default` | | The value to use if it isn't found, or if there's no `from` |
+| `optional` | `false` | If true, a value that isn't found is skipped instead of being an error |
+| `include` | `true` | If false, the variable is ignored: not fetched, set or checked |
 
-**`env`**: a source URI, or an object:
+`optional` and `include` take `true`, `false` or a [condition](#expressions).
 
-| Key | Meaning |
+A variable that's already set in your environment, and not empty, is left as it is and never fetched.
+
+SSM is the only source so far:
+
+| `from` | Parameter |
 |---|---|
-| `from` | Source URI. `ssm:///a/b` is the parameter `/a/b`; `ssm://name`, ARNs and `:version` or `:label` work too |
-| `include` | `true` (the default), `false` or a condition. When false, the entry is ignored: not fetched, set or checked |
-| `optional` | `true`, `false` (the default) or a condition. A missing optional parameter is skipped; any other fails |
-| `default` | Used when the parameter is missing. Without `from`, it's simply the value |
+| `ssm:///app/API_KEY` | `/app/API_KEY` |
+| `ssm://api-key` | `api-key`, with no leading slash |
+| `ssm:///app/API_KEY:3` | Version 3. Labels work too |
+| `ssm://arn:aws:ssm:us-east-1:123456789012:parameter/app/API_KEY` | One shared from another account |
 
-**Expressions** go inside `{ }`, anywhere a var can. A condition is a single one that gives a boolean:
+### `vars`: values to reuse
 
-```json
-"PAGER_KEY": { "from": "ssm:///app/{env}/PAGER_KEY", "include": "{env == 'prod' && !ci}" }
-```
-
-| Operators, loosest first | Works on |
-|---|---|
-| `\|\|` | booleans |
-| `&&` | booleans |
-| `==` `!=` | two values of the same type |
-| `<` `>` `<=` `>=` | numbers |
-| `!` | booleans |
-
-Text goes in single quotes, and parentheses group. Types never convert, so `port == '3000'` is an error when `port` is a number.
-
-Use `{{` and `}}` for literal braces. A variable that's already set and not empty is never overwritten or fetched.
-
-### Editor support
-
-`envfuse schema` prints the config's JSON Schema, which is also attached to each release. Point to it for completion and checks in your editor:
+Declare a var once, then use it in `env` as `{name}`:
 
 ```json
 {
-  "$schema": "https://github.com/lukeshay/envfuse/releases/latest/download/envfuse.schema.json"
+  "vars": {
+    "env": {
+      "type": "string",
+      "from": [{ "env": "ENVIRONMENT" }, { "file": ".environment" }, { "value": "dev" }]
+    },
+    "ci": {
+      "type": "boolean",
+      "from": [{ "env": "CI" }, { "value": false }]
+    }
+  },
+  "env": {
+    "API_KEY": "ssm:///app/{env}/API_KEY"
+  }
 }
 ```
 
+`--var` always wins. Otherwise, envfuse takes the first item in `from` that has a value:
+
+- `env` reads an environment variable.
+- `file` reads a whole file, with the path relative to the config.
+- `value` is a fixed value.
+
+An empty variable or file counts as having no value.
+
+`type` is one of:
+
+- `string`, the default
+- `number`
+- `boolean`: `false`, `0`, `no`, `off` and empty are false, and anything else is true
+
+### Expressions
+
+Anything inside `{ }` is an expression, so you can compare vars as well as insert them. A condition is a single expression that gives a boolean:
+
+```json
+{
+  "vars": {
+    "env": { "from": [{ "env": "ENVIRONMENT" }, { "value": "dev" }] },
+    "ci": { "type": "boolean", "from": [{ "env": "CI" }, { "value": false }] }
+  },
+  "env": {
+    "PAGER_KEY": { "from": "ssm:///app/{env}/PAGER_KEY", "include": "{env == 'prod' && !ci}" },
+    "GITHUB_TOKEN": { "from": "ssm:///app/{env}/GITHUB_TOKEN", "optional": "{!ci}" }
+  }
+}
+```
+
+| Operators | Work on |
+|---|---|
+| `!` | booleans |
+| `==` `!=` `<` `>` `<=` `>=` | two values of the same type; ordering needs numbers |
+| `&&` | booleans |
+| `\|\|` | booleans |
+
+The table runs from tightest to loosest, and parentheses group. Put text in single quotes. Types never convert, so comparing a number with `'3000'` is an error.
+
+For a literal brace, write `{{` or `}}`.
+
+### `defaults`: source settings
+
+`defaults.ssm.region` sets the AWS region.
+
 ## AWS
 
-Region: `AWS_REGION`, `defaults.ssm.region`, `AWS_DEFAULT_REGION`, then the profile's.
+envfuse needs permission for `ssm:GetParameters`, plus `kms:Decrypt` if your parameters use your own KMS key.
 
-Credentials, in the AWS CLI's order:
+**Region:** the first of `AWS_REGION`, `defaults.ssm.region`, `AWS_DEFAULT_REGION` and your profile's region.
 
-1. Environment variables (skipped with `--profile`)
-2. Assume role from the profile (`source_profile`, `credential_source`, `external_id`, `mfa_serial`)
-3. Web identity (GitHub Actions and EKS OIDC)
-4. SSO
-5. Shared credentials file
+**Credentials:** envfuse looks in the same places as the AWS CLI, in the same order:
+
+1. Environment variables
+2. A role in your profile (`role_arn`)
+3. Web identity, such as GitHub Actions OIDC
+4. SSO (`aws sso login`)
+5. The shared credentials file
 6. `aws login`
 7. `credential_process`
-8. Config file
-9. `AWS_CREDENTIAL_FILE`
-10. Boto2 config
-11. Container (ECS, EKS Pod Identity)
-12. EC2 instance metadata
+8. The config file
+9. The legacy `AWS_CREDENTIAL_FILE` and Boto2 config
+10. Container credentials (ECS, EKS Pod Identity)
+11. The EC2 instance role
 
-Refreshed SSO and login tokens are saved back to the shared `~/.aws` caches.
+SSO and `aws login` sessions are refreshed when they can be, and the new tokens are saved in `~/.aws` for your other AWS tools.
 
-Not supported: HTTP proxies, IPv6-only endpoints, custom CA bundles (`AWS_CA_BUNDLE`), servers without TLS 1.3, and the AWS CLI's assume-role cache, so a profile with `mfa_serial` asks for a code on every run.
+**Not supported:** HTTP proxies, custom CA bundles, IPv6-only endpoints and servers without TLS 1.3. Roles that need MFA ask for a code on every run.
 
-## Develop
+## GitHub Actions
 
-Needs Blood 0.0.19 and Clang 16+.
+```yaml
+permissions:
+  id-token: write
+  contents: read
+
+steps:
+  - uses: actions/checkout@v7
+  - uses: aws-actions/configure-aws-credentials@v6
+    with:
+      role-to-assume: arn:aws:iam::123456789012:role/deploy
+      aws-region: us-east-1
+  - uses: lukeshay/envfuse@v0.1.0
+  - run: envfuse --var env=prod -- npm run deploy
+```
+
+The action installs the version you pin it to. Set its `version` input to install another one, or `latest`.
+
+## Development
+
+You need [Blood](https://blood-lang.org) 0.0.19 and Clang 16 or newer.
 
 ```sh
 blood pkg fetch
 blood test
 blood build envfuse.main -o ./envfuse
-pip install -r test/requirements.txt && python3 test/e2e.py
 ```
 
-`test/e2e.py` runs each credential setup through botocore and this tool against a fake AWS, and checks that both pick the same credentials.
+The end-to-end tests run the binary against a fake AWS, and check that it picks the same credentials as botocore:
 
-Local builds report their version as `dev`; the release workflow stamps the real one in `src/version.blood` just before compiling.
+```sh
+pip install -r test/requirements.txt
+python3 test/e2e.py
+```
 
-To add a source, add its scheme to `parse_ref` and an arm to `fetch` in `src/source.blood`, and update `src/schema.blood`.
+To add a source, give it a scheme in `parse_ref` and a case in `fetch`, both in `src/source.blood`, then allow it in `src/schema.blood`.
 
-## Release
+### Releasing
 
-Run the **Release** workflow from the Actions tab, on the default branch. It works out the version from the commits since the last tag, builds and tests every platform, then updates `CHANGELOG.md`, tags and publishes. Nothing is pushed or published unless every build passes.
+Run the **Release** workflow from the Actions tab. It works out the next version, builds and tests every platform, updates `CHANGELOG.md`, then tags and publishes. If any build fails, nothing is published.
 
-| Commits since the last release | Before 1.0 | From 1.0 |
+The version comes from the [conventional commits](https://www.conventionalcommits.org) since the last release, which are the PR titles:
+
+| Change | Before 1.0 | From 1.0 |
 |---|---|---|
-| `feat!:` or a `BREAKING CHANGE:` footer | minor | major |
+| Breaking (`feat!:`) | minor | major |
 | `feat:` | minor | minor |
-| Anything else, conventional or not | patch | patch |
+| Anything else | patch | patch |
 
-The first release uses the version in `package.blood`. To pick one yourself, such as `1.0.0`, fill in the workflow's version input.
+To choose the version yourself, such as `1.0.0`, enter it when you start the workflow.
+
+## License
+
+[Apache 2.0](LICENSE)
