@@ -7,7 +7,7 @@ access key. The fake checks each SigV4 signature with botocore's signer and each
     pip install -r test/requirements.txt
     blood build envfuse.main -o ./envfuse && python3 test/e2e.py
 """
-import base64, datetime, hashlib, json, os, re, shutil, stat, subprocess, sys, tempfile, threading
+import base64, datetime, hashlib, io, json, os, platform, pty, re, stat, subprocess, sys, tarfile, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -81,8 +81,26 @@ class Fake(BaseHTTPRequestHandler):
             return self.reply(400, "")
         self.reply(200, "imds-session", "text/plain")
 
+    def release(self, path):
+        """GitHub's release pages, with a shell script standing in for the next version."""
+        log.append(f"release:{path}")
+        if path == "/latest":
+            self.send_response(302)
+            self.send_header("Location", f"{URL}{RELEASES}/tag/v{latest[0]}" if latest[0] else f"{URL}{RELEASES}")
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        name = path.rsplit("/", 1)[1]
+        if path.startswith(f"/download/v{latest[0]}/") and name in ASSETS:
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(ASSETS[name])))
+            self.end_headers()
+            return self.wfile.write(ASSETS[name])
+        self.reply(404, {})
+
     def do_GET(self):
         u = urlparse(self.path)
+        if u.path.startswith(RELEASES):
+            return self.release(u.path[len(RELEASES):])
         if u.path.startswith("/latest/meta-data/iam/security-credentials/"):
             if self.headers.get("x-aws-ec2-metadata-token") != "imds-session":
                 return self.reply(401, "")
@@ -173,6 +191,23 @@ class Fake(BaseHTTPRequestHandler):
             problems.append(f"bad DPoP proof: {e!r}")
 
 
+def build_assets():
+    system = {"Linux": "linux", "Darwin": "macos"}[platform.system()]
+    cpu = {"x86_64": "x64", "aarch64": "arm64", "arm64": "arm64"}[platform.machine()]
+    program, buf = b"#!/bin/sh\necho envfuse 99.0.0\n", io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+        info = tarfile.TarInfo("envfuse")
+        info.size, info.mode = len(program), 0o755
+        t.addfile(info, io.BytesIO(program))
+    archive = f"envfuse-{system}-{cpu}.tar.gz"
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../install.sh"), "rb") as f:
+        installer = f.read()
+    return {"install.sh": installer, archive: buf.getvalue(), "checksums.txt": f"{hashlib.sha256(buf.getvalue()).hexdigest()}  {archive}\n".encode()}
+
+
+RELEASES = "/lukeshay/envfuse/releases"
+ASSETS = build_assets()
+latest = ["99.0.0"]
 server = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 URL = f"http://127.0.0.1:{server.server_port}"
@@ -474,7 +509,94 @@ def schema(go):
         check(f"schema agrees: {name}", valid(conf) == ok == (r.returncode == 0), f"want {ok}, schema {valid(conf)}, cli {r}")
 
 
+def on_terminal(h, args, env):
+    """Runs with stderr on a terminal. Gives (exit code, stdout, stderr)."""
+    ours, theirs = pty.openpty()
+    p = subprocess.Popen([BIN, *args], cwd=h.dir, env=h.env({"ENVFUSE_HOST": URL, **env}), stdout=subprocess.PIPE, stderr=theirs, text=True)
+    out, _ = p.communicate(timeout=60)
+    os.write(theirs, b"\0")
+    os.close(theirs)
+    err = b""
+    while not err.endswith(b"\0"):
+        err += os.read(ours, 65536)
+    os.close(ours)
+    return p.returncode, out, err[:-1].decode()
+
+
+def updates():
+    print("updates")
+    version = subprocess.run([BIN, "version"], capture_output=True, text=True).stdout.split()[1]
+    if version == "dev":
+        r = run(Home(), ["update"], {"ENVFUSE_HOST": URL})
+        check("a local build can't update", r.returncode == 1 and "local build" in r.stderr, r)
+        print("skip the rest: needs a build with a version (blood run scripts/release.blood -- stamp 0.0.1)")
+        return
+    notice = f"envfuse 99.0.0 is available (you have {version})."
+    h = Home()
+    log.clear()
+    code, out, err = on_terminal(h, ["version"], {})
+    check("a new release is mentioned on stderr", (code, out) == (0, f"envfuse {version}\n") and notice in err, (code, out, err))
+    code, out, err = on_terminal(h, ["--", "echo", "hi"], ENV)
+    check("and before running a program", (code, out) == (0, "hi\n") and notice in err, (code, out, err))
+    check("but looked up once a day", log.count("release:/latest") == 1, log)
+    cache = os.path.join(h.dir, ".cache/envfuse/latest-version")
+    with open(cache, "w") as f:
+        f.write(f"{int(time.time()) - 90000} 99.0.0\n")
+    latest[0] = version
+    code, out, err = on_terminal(h, ["version"], {})
+    check("a day later it looks again", log.count("release:/latest") == 2 and err == "", (log, err))
+    latest[0] = ""
+    code, out, err = on_terminal(Home(), ["version"], {})
+    check("no releases is not an error", (code, err) == (0, ""), (code, out, err))
+    latest[0] = "99.0.0"
+    h = Home()
+    for _ in range(2):
+        code, out, err = on_terminal(h, ["version"], {"ENVFUSE_HOST": "http://127.0.0.1:1"})
+        check("offline is silent", (code, err) == (0, ""), (code, out, err))
+    log.clear()
+    for name, env in [("CI", {"CI": "true"}), ("ENVFUSE_NO_UPDATE_CHECK", {"ENVFUSE_NO_UPDATE_CHECK": "1"})]:
+        code, out, err = on_terminal(Home(), ["version"], env)
+        check(f"{name} turns the check off", err == "" and log == [], (err, log))
+    r = run(Home(), ["version"], {"ENVFUSE_HOST": URL})
+    check("so does stderr not being a terminal", r.stderr == "" and log == [], (r, log))
+
+    def copy(name="envfuse"):
+        h = Home()
+        os.makedirs(os.path.join(h.dir, "opt"))
+        os.makedirs(os.path.join(h.dir, "bin"))
+        path = os.path.join(h.dir, "opt", name)
+        with open(BIN, "rb") as src, open(path, "wb") as dst:
+            dst.write(src.read())
+        os.chmod(path, 0o755)
+        os.symlink(path, os.path.join(h.dir, "bin/envfuse"))
+        return h, path
+
+    def update(h):
+        env = h.env({"ENVFUSE_HOST": URL})
+        env["PATH"] = f"{h.dir}/bin:{env['PATH']}"
+        return subprocess.run(["envfuse", "update"], cwd=h.dir, env=env, executable=os.path.join(h.dir, "bin/envfuse"), capture_output=True, text=True, timeout=60)
+
+    ask = lambda path: subprocess.run([path, "version"], capture_output=True, text=True).stdout.strip()
+    h, path = copy()
+    r = update(h)
+    check("update replaces the program behind a link", r.returncode == 0 and ask(path) == "envfuse 99.0.0" and os.path.islink(os.path.join(h.dir, "bin/envfuse")), r)
+    latest[0] = version
+    h, path = copy()
+    r = update(h)
+    check("update when already current", r.returncode == 0 and "is the latest version" in r.stdout and ask(path) == f"envfuse {version}", r)
+    latest[0] = "99.0.0"
+    h, path = copy("other")
+    r = update(h)
+    check("update refuses a renamed program", r.returncode == 1 and "isn't named envfuse" in r.stderr, r)
+    good, ASSETS["checksums.txt"] = ASSETS["checksums.txt"], b"0" * 64 + ASSETS["checksums.txt"][64:]
+    h, path = copy()
+    r = update(h)
+    check("update stops on a bad checksum", r.returncode == 1 and "checksum mismatch" in r.stderr and ask(path) == f"envfuse {version}", r)
+    ASSETS["checksums.txt"] = good
+
+
 credentials()
 cli()
+updates()
 print(f"{failed} failed" if failed else "all passed")
 sys.exit(bool(failed))

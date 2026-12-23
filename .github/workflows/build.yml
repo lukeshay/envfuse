@@ -5,7 +5,7 @@ on:
   workflow_call:
     inputs:
       version:
-        description: Version to stamp and package. Empty only builds and tests.
+        description: Version to package. Empty only builds and tests.
         type: string
         default: ""
 
@@ -26,7 +26,8 @@ jobs:
     env:
       # Run on any CPU of the architecture, not just recent ones.
       BLOOD_CPU: generic
-      VERSION: ${{ inputs.version }}
+      # `update` only works in a build with a version, so CI needs one too.
+      VERSION: ${{ inputs.version || '0.0.1' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -38,13 +39,12 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q musl-dev
       - uses: ./.github/actions/setup-blood
       - run: blood pkg fetch
-      - if: inputs.version
-        run: blood run scripts/release.blood -- stamp "$VERSION"
+      - run: blood run scripts/release.blood -- stamp "$VERSION"
       - run: blood test
       - run: blood build envfuse.main --target ${{ matrix.target }} -o ./envfuse
       - name: Test the binary
         run: |
-          test "$(./envfuse version)" = "envfuse ${VERSION:-dev}"
+          test "$(./envfuse version)" = "envfuse $VERSION"
           pip install -q -r test/requirements.txt
           python3 test/e2e.py ./envfuse
       - if: inputs.version

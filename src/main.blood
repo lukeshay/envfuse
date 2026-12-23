@@ -3,12 +3,13 @@ namespace envfuse
 
 const USAGE: str = """
 Usage: envfuse [options] -- <command> [args...]
-       envfuse schema | version | help
+       envfuse schema | update | version | help
 
 Loads the variables in envfuse.json, then runs the command with them.
 
 Commands:
   schema                 Print the JSON Schema for envfuse.json
+  update                 Install the latest release over this one
   version                Print the version
   help                   Show this help
 
@@ -26,6 +27,7 @@ pub struct Args {
     pub help: bool = false
     pub version: bool = false
     pub schema: bool = false
+    pub update: bool = false
 }
 
 pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
@@ -36,6 +38,7 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
         i += 1
         if word == "--" { break }
         if word == "schema" { out.schema = true; continue }
+        if word == "update" { out.update = true; continue }
         if word == "help" || word == "-h" || word == "--help" { out.help = true; continue }
         if word == "version" || word == "--version" { out.version = true; continue }
         if !word.starts_with("-") { fail err("unknown command \"$word\"; to run a program, put -- before it") }
@@ -94,10 +97,12 @@ pub fn load(a: Args) -> Vec<(str, str)> needs { Host } fails { Error } {
 
 priv fn run() -> u8 needs { Host, std.sys.ProcSys } fails { Error } {
     let a = parse_args(std.os.args())?
+    if !a.update { suggest_update() }
     if a.help { std.sys.Stdio.write_out("$USAGE\n") ?? (); return 0 }
-    if a.version || a.schema { if !a.command.is_empty() { fail err("only one command at a time") } }
+    if a.version || a.schema || a.update { if !a.command.is_empty() { fail err("only one command at a time") } }
     if a.version { std.sys.Stdio.write_out("envfuse $VERSION\n") ?? (); return 0 }
     if a.schema { std.sys.Stdio.write_out("$SCHEMA\n") ?? (); return 0 }
+    if a.update { update()?; return 0 }
     if a.command.is_empty() { fail err("no command given; see envfuse --help") }
     let added = load(a)?
     let env = std.sys.Env.snapshot()

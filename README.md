@@ -57,6 +57,7 @@ curl -fsSL https://github.com/lukeshay/envfuse/releases/latest/download/install.
 |---|---|
 | `envfuse [options] -- <command> [args...]` | Loads the variables, then runs the command |
 | `envfuse schema` | Prints the JSON Schema for `envfuse.json` |
+| `envfuse update` | Installs the latest release over this one (needs `curl`) |
 | `envfuse version` | Prints the version (also `--version`) |
 | `envfuse help` | Prints the help (also `--help`, `-h`) |
 
@@ -67,6 +68,8 @@ curl -fsSL https://github.com/lukeshay/envfuse/releases/latest/download/install.
 | `--profile <name>` | Uses this AWS profile, ignoring any AWS credentials in the environment |
 
 Your command replaces the envfuse process, so signals, input, output and the exit code all behave as if you'd run it directly. If envfuse fails first, it exits with 1, or with 127 if it can't find the command.
+
+envfuse checks for a new release at most once a day, and tells you if there is one. It only checks when you're at a terminal, never in CI. Set `ENVFUSE_NO_UPDATE_CHECK=1` to turn it off.
 
 ## Config
 
@@ -233,6 +236,12 @@ The end-to-end tests run the binary against a fake AWS, and check that it picks 
 ```sh
 pip install -r test/requirements.txt
 python3 test/e2e.py
+```
+
+Local builds have the version `dev`, which can't update itself, so the update tests are skipped. To run them, stamp a version before building, and don't commit it:
+
+```sh
+blood run scripts/release.blood -- stamp 0.0.1
 ```
 
 To add a source, give it a scheme in `parse_ref` and a case in `fetch`, both in `src/source.blood`, then allow it in `src/schema.blood`.

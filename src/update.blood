@@ -1,0 +1,107 @@
+/// `envfuse update`, and the notice that a newer release exists.
+namespace envfuse
+
+priv const RELEASES: str = "/lukeshay/envfuse/releases"
+priv const CHECK_EVERY: i64 = 86_400
+
+/// `1.2.3` as numbers. `.None` for anything else, such as a local build's `dev`.
+pub fn parse_semver(s: str) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    for part in s.split(".") {
+        if part.is_empty() { return .None }
+        for i in 0..part.len() { if part.byte(i) < '0' || part.byte(i) > '9' { return .None } }
+        out.push(std.num.parse_u64(part) ?? return .None)
+    }
+    if out.len() == 3 { .Some(out) } else { .None }
+}
+
+pub fn is_newer(a: str, b: str) -> bool {
+    let x = parse_semver(a) ?? return false
+    let y = parse_semver(b) ?? return false
+    for i in 0..3 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+
+priv fn releases_url() -> str needs { std.sys.Env } {
+    "${std.sys.Env.var_non_empty("ENVFUSE_HOST") ?? "https://github.com"}$RELEASES"
+}
+
+/// Runs curl and gives its output. curl rather than `http.Client`, because its time limit covers DNS
+/// and because the program it downloads shouldn't depend on Blood's TLS.
+priv fn curl(args: Vec<str>) -> str needs { std.sys.Process } fails { Error } {
+    let cmd = std.sys.command("curl")
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out = std.sys.Process.run_status(cmd) ?? fail err("curl is required to update")
+    if !(out.status is std.sys.Exit.Code { code: 0 }) { fail err(out.stderr.trim()) }
+    out.stdout.clone()
+}
+
+/// GitHub redirects `releases/latest` to the newest release's tag, without the API's rate limit.
+priv fn latest_version(max_seconds: str) -> str needs { std.sys.Env, std.sys.Process } fails { Error } {
+    let to = curl(["-sS", "-m", max_seconds.clone(), "-o", "/dev/null", "-w", "%{redirect_url}", "${releases_url()}/latest"])?
+    let mark = "/releases/tag/v"
+    let at = to.find(mark) ?? fail err("could not find the latest release")
+    let version: str = to[at + mark.len()..].clone()
+    if parse_semver(version).is_none() { fail err("could not find the latest release") }
+    version
+}
+
+/// The latest version, asked for at most once a day. A failed check waits a day too, so being
+/// offline doesn't slow every command down.
+priv fn cached_latest() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let cache = std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "${std.sys.home_dir() ?? return .None}/.cache"
+    let path = "$cache/envfuse/latest-version"
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let known = ""
+    let saved: Option<str> = try std.sys.Fs.read_text(path)
+    if saved is .Some(text) {
+        let at = text.find(" ") ?? text.len()
+        let age = now - (std.num.parse_i64(text[0..at]) ?? 0)
+        if at < text.len() { known = text[at + 1..].trim() }
+        if age >= 0 && age < CHECK_EVERY { return .Some(known) }
+    }
+    if (try latest_version("1")) is .Ok(v) { known = v.clone() }
+    std.sys.Fs.create_dir(cache) ?? ()
+    std.sys.Fs.create_dir("$cache/envfuse") ?? ()
+    write_private(path, "$now $known\n") ?? ()
+    .Some(known)
+}
+
+/// Mentions a newer release on stderr. Only for a person at a terminal, and never an error.
+pub fn suggest_update() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    if parse_semver(VERSION).is_none() || !std.sys.Stdio.is_tty(2) { return }
+    if std.sys.Env.var_non_empty("CI").is_some() || std.sys.Env.var_non_empty("ENVFUSE_NO_UPDATE_CHECK").is_some() { return }
+    let latest = cached_latest() ?? return
+    if is_newer(latest, VERSION) {
+        std.sys.Stdio.eprintln("envfuse $latest is available (you have $VERSION). Run `envfuse update` to install it.")
+    }
+}
+
+/// The file this program was started from, with links followed.
+priv fn program_path() -> str needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    if (try std.sys.Fs.resolve("/proc/self/exe")) is .Ok(path) { return path.clone() }
+    let raw = std.os.argv0_bytes() ?? fail err("can't tell where envfuse is installed")
+    let name = raw.to_str() ?? fail err("can't tell where envfuse is installed")
+    let found = if name.contains("/") { name } else { std.sys.which(name, .BinaryOnly) ?? fail err("can't tell where envfuse is installed") }
+    std.sys.Fs.resolve(found) ?? fail err("can't tell where envfuse is installed")
+}
+
+/// Runs the new release's own `install.sh` over this copy, which checks the download's checksum.
+pub fn update() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error } {
+    if parse_semver(VERSION).is_none() { fail err("this is a local build, so there's nothing to update; install a release instead") }
+    let latest = latest_version("10")?
+    if !is_newer(latest, VERSION) {
+        std.sys.Stdio.write_out("envfuse $VERSION is the latest version.\n") ?? ()
+        return
+    }
+    let path = program_path()?
+    if !path.ends_with("/envfuse") { fail err("$path isn't named envfuse, so it can't be updated in place") }
+    let script = curl(["-fsSL", "--retry", "3", "${releases_url()}/download/v$latest/install.sh"])?
+    if script.is_empty() { fail err("the installer is empty") }
+    let install = std.sys.command("sh")
+    for a in ["-c", script, "install", "--version", latest.clone(), "--dir", std.path.parent(path) ?? "/"] { std.sys.arg(mut install, a) }
+    install.stdout = std.sys.Stream.Inherit
+    install.stderr = std.sys.Stream.Inherit
+    let done = std.sys.Process.run_status(install) ?? fail err("could not run the installer")
+    if !(done.status is std.sys.Exit.Code { code: 0 }) { fail err("the update failed; envfuse $VERSION is still installed") }
+}
