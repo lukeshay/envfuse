@@ -27,7 +27,15 @@ pub struct Want {
     pub fallback: Option<str>
 }
 
-/// Entries already set in the environment (and not empty) win, so they're dropped here.
+priv fn Flag.is_on(f: Flag, vars: Map<str, Var>) -> bool fails { Error } {
+    match f {
+        .Fixed(on) => on,
+        .Template(t) => render_bool(t, vars)?,
+    }
+}
+
+/// Entries already set in the environment (and not empty) win, so they're dropped here, as are those
+/// not included. The rest of an entry that isn't included is never looked at.
 pub fn plan(entries: Vec<EnvEntry>, vars: Map<str, Var>) -> Vec<Want> needs { std.sys.Env } fails { Error } {
     let out: Vec<Want> = []
     for e in entries {
@@ -36,12 +44,10 @@ pub fn plan(entries: Vec<EnvEntry>, vars: Map<str, Var>) -> Vec<Want> needs { st
         let fallback: Option<str> = .None
         let optional = false
         try {
+            if !e.include.is_on(vars)? { continue }
             if e.from is .Some(uri) { r = .Some(parse_ref(render(uri, vars)?)?) }
             if e.fallback is .Some(t) { fallback = .Some(render(t, vars)?) }
-            optional = match e.optional {
-                .Fixed(on) => on,
-                .Template(t) => render_bool(t, vars)?,
-            }
+            optional = e.optional.is_on(vars)?
         } catch { Error { msg } => fail err("env.${e.name}: $msg") }
         out.push(Want { env: e.name.clone(), ref: move r, optional, fallback })
     }

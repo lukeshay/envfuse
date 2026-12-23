@@ -15,6 +15,7 @@ pub const SCHEMA: str = """
     "vars": {
       "description": "Values for {name} templates. Set one with --var name=value, or list where to look.",
       "type": "object",
+      "propertyNames": { "pattern": "^(?!(true|false)$$)[A-Za-z_][A-Za-z0-9_.-]*$$" },
       "additionalProperties": { "$$ref": "#/definitions/var" }
     },
     "defaults": {
@@ -52,6 +53,11 @@ pub const SCHEMA: str = """
       "type": "string",
       "pattern": "^(ssm://.|[{])"
     },
+    "condition": {
+      "description": "An expression that gives a boolean, such as {env == 'prod' && !ci}.",
+      "type": "string",
+      "pattern": "^[{][^{].*[}]$$"
+    },
     "var": {
       "type": "object",
       "additionalProperties": false,
@@ -85,13 +91,18 @@ pub const SCHEMA: str = """
       "anyOf": [{ "required": ["from"] }, { "required": ["default"] }],
       "properties": {
         "from": { "$$ref": "#/definitions/uri" },
+        "include": {
+          "description": "When false, the variable is skipped entirely. Takes a boolean or a condition.",
+          "anyOf": [{ "type": "boolean" }, { "$$ref": "#/definitions/condition" }],
+          "default": true
+        },
         "optional": {
-          "description": "Skip the variable when the value is missing, instead of failing. Takes a boolean, {var} or {!var}.",
-          "anyOf": [{ "type": "boolean" }, { "type": "string", "pattern": "^[{]!?[^{}]+[}]$$" }],
+          "description": "Skip the variable when the value is missing, instead of failing. Takes a boolean or a condition.",
+          "anyOf": [{ "type": "boolean" }, { "$$ref": "#/definitions/condition" }],
           "default": false
         },
         "default": {
-          "description": "Used when the value is missing, or always if there is no from. Can use {var}.",
+          "description": "Used when the value is missing, or always if there is no from. Can use {expressions}.",
           "type": ["string", "number", "boolean"]
         }
       }

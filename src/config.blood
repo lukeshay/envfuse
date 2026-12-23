@@ -21,6 +21,7 @@ pub enum Flag {
 pub struct EnvEntry {
     pub name: str
     pub from: Option<str>
+    pub include: Flag
     pub optional: Flag
     pub fallback: Option<str>
 }
@@ -83,6 +84,7 @@ priv fn parse_var_source(v: std.json.Value, at: str) -> VarSource fails { Error 
 
 priv fn parse_var(name: str, v: std.json.Value) -> VarDecl fails { Error } {
     let at = "vars.$name"
+    if !is_var_name(name) { fail err("$at: a var name is letters, digits, _, - and ., starting with a letter or _") }
     only_keys(v, at, ["type", "from"])?
     let kind: VarType = .String
     if v.get_view("type") is .Some(t) {
@@ -108,23 +110,30 @@ priv fn is_env_name(name: str) -> bool {
     name.len() > 0 && !name.contains("=") && !name.contains("\0")
 }
 
+priv fn parse_flag(v: std.json.Value, key: str, at: str, missing: bool) -> Flag fails { Error } {
+    let x = v.get_view(key) ?? return .Fixed(missing)
+    if x.as_bool() is .Some(on) { .Fixed(on) } else { .Template(text_of(x, "$at.$key")?) }
+}
+
 priv fn parse_entry(name: str, v: std.json.Value) -> EnvEntry fails { Error } {
     let at = "env.$name"
     if !is_env_name(name) { fail err("$at is not a valid variable name") }
     if v.is_str() {
-        return EnvEntry { name: name.clone(), from: .Some(text_of(v, at)?), optional: .Fixed(false), fallback: .None }
+        return EnvEntry { name: name.clone(), from: .Some(text_of(v, at)?), include: .Fixed(true), optional: .Fixed(false), fallback: .None }
     }
-    only_keys(v, at, ["from", "optional", "default"])?
+    only_keys(v, at, ["from", "include", "optional", "default"])?
     let from: Option<str> = .None
     let fallback: Option<str> = .None
-    let optional: Flag = .Fixed(false)
     if v.get_view("from") is .Some(x) { from = .Some(text_of(x, "$at.from")?) }
     if v.get_view("default") is .Some(x) { fallback = .Some(scalar_of(x, "$at.default")?) }
-    if v.get_view("optional") is .Some(x) {
-        optional = if x.as_bool() is .Some(on) { .Fixed(on) } else { .Template(text_of(x, "$at.optional")?) }
-    }
     if from.is_none() && fallback.is_none() { fail err("$at needs from or default") }
-    EnvEntry { name: name.clone(), from, optional, fallback }
+    EnvEntry {
+        name: name.clone(),
+        from,
+        include: parse_flag(v, "include", at, true)?,
+        optional: parse_flag(v, "optional", at, false)?,
+        fallback,
+    }
 }
 
 pub fn Config.parse(text: str) -> Config fails { Error } {

@@ -28,6 +28,34 @@ test "render_bool negates and needs a boolean" {
     assert (try render_bool("true", v)).is_err()
 }
 
+test "expressions" {
+    let v = vars_of([
+        ("env", .String, "prod"), ("n", .Number, "10"), ("same", .Number, "1e1"), ("ci", .Boolean, "true"), ("off", .Boolean, "0"), ("a-b.c", .String, "x"),
+    ])?
+    for yes in [
+        "env == 'prod'", "env=='prod'", "env != 'dev'", "n > 9", "n >= 10", "n < 10.5", "n <= 10", "n > -1", "n == same", "ci == true", "off != true",
+        "ci && !off", "off || ci", "!(off || off)", "!!ci", " ( ci ) ", "a-b.c == 'x'", "env != 'a && b'",
+        // && binds tighter than ||, and comparisons tighter than both.
+        "ci || ci && off", "n > 5 && n < 20 || off", "(n > 5) == ci", "true", "'a' == 'a'",
+    ] { assert eval(yes, v)?.text == "true" }
+    for no in ["env == 'PROD'", "n > 10", "n < 10", "!ci", "ci && off", "(ci || ci) && off", "false"] { assert eval(no, v)?.text == "false" }
+}
+
+test "expression mistakes are errors" {
+    let v = vars_of([("env", .String, "prod"), ("n", .Number, "10"), ("ci", .Boolean, "true")])?
+    for bad in [
+        "", " ", "nope", "env ==", "== env", "env = 'prod'", "env == 'prod", "env == prod", "n == '10'", "env > 'a'", "ci < true", "!env", "env && ci",
+        "ci && n", "ci & ci", "ci || nope", "1 < n < 20", "(ci", "ci)", "ci ci", "1x", "n > 1.2.3", "\"a\" == env",
+    ] { assert (try eval(bad, v)).is_err() }
+}
+
+test "templates take expressions" {
+    let v = vars_of([("env", .String, "prod"), ("n", .Number, "10")])?
+    assert render("{env}-{n > 5}-{'}'}", v)? == "prod-true-}"
+    assert render_bool("{env == '}' || n == 10}", v)?
+    for bad in ["{n > 5} || {n > 6}", "{env}", "{n > 5", "", "}", "{{n > 5}}"] { assert (try render_bool(bad, v)).is_err() }
+}
+
 test "var types are checked" {
     for off in ["", "FALSE", "0", "no", "Off"] { assert Var.parse("b", .Boolean, off)?.text == "false" }
     for on in ["true", "1", "yes", "on", "woodpecker"] { assert Var.parse("b", .Boolean, on)?.text == "true" }

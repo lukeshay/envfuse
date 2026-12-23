@@ -375,6 +375,14 @@ def cli():
     check("missing required parameter fails in CI", r.returncode == 1 and r.stdout == "" and "MAYBE (ssm:///app/dev/NOPE)" in r.stderr, r)
     r = go(CONFIG, ["--var", "env=dev", *show], env={"P1": "mine", "LOG_LEVEL": "debug"})
     check("existing variables win", r.stdout == "mine|unset|debug|8080\n", r)
+    log.clear()
+    r = go({"env": {"A": {"from": "ssm:///app/dev/P1", "include": False}, "B": {"from": "{unset}", "include": "{1 > 2}"}, "C": {"default": "c", "include": "{'a' != 'b'}"}}},
+           ["--", "sh", "-c", 'echo "${A-unset}|${B-unset}|$C"'])
+    check("entries not included are neither fetched nor set", r.stdout == "unset|unset|c\n" and log == [], f"{r} {log}")
+    r = go({"env": {"A": {"default": "a", "include": False}}}, ["--", "printenv", "A"], env={"A": "mine"})
+    check("include leaves an existing variable alone", r.stdout == "mine\n", r)
+    r = go({"vars": {"n": {"type": "number", "from": [{"value": 5}]}}, "env": {"A": {"default": "a", "include": "{n == '5'}"}}}, ["--", "true"])
+    check("mixed types name the entry", r.returncode == 1 and "env.A: can't compare a number with a string" in r.stderr, r)
     r = go(CONFIG, show)
     check("unset var is named", r.returncode == 1 and 'unknown var "env"' in r.stderr, r)
     r = go(CONFIG, ["--var", "evn=dev", *show])
@@ -411,7 +419,7 @@ def cli():
         ("typo in entry", {"env": {"A": {"from": "ssm:///a", "optonal": True}}}, 'unknown key "optonal"'),
         ("bad type", {"vars": {"a": {"type": "int"}}, "env": {}}, "vars.a.type"),
         ("unknown scheme", {"env": {"A": "vault:///a"}}, 'unknown source "vault"'),
-        ("string var in optional", {"vars": {"s": {"from": [{"value": "x"}]}}, "env": {"A": {"from": "ssm:///a", "optional": "{s}"}}}, "must be a boolean"),
+        ("string var in optional", {"vars": {"s": {"from": [{"value": "x"}]}}, "env": {"A": {"from": "ssm:///a", "optional": "{s}"}}}, "must give a boolean"),
         ("duplicate variable", '{"env":{"A":"ssm:///a","A":"ssm:///b"}}', "duplicate key"),
         ("not JSON", "{", "not valid JSON"),
     ]:
@@ -441,6 +449,9 @@ def schema(go):
         ("optional alone", entry({"optional": True}), False), ("entry typo", entry({"default": "", "optonal": True}), False),
         ("entry number", entry(5), False), ("entry null", entry(None), False), ("default list", entry({"default": []}), False),
         ("optional number", entry({"default": "", "optional": 1}), False), ("optional text", entry({"default": "", "optional": "yes"}), False),
+        ("include false", entry({"from": "ssm:///nope", "include": False}), True), ("include condition", entry({"default": "", "include": "{1 < 2 && 'a' == 'a'}"}), True),
+        ("include number", entry({"default": "", "include": 1}), False), ("include text", entry({"default": "", "include": "true"}), False), ("include alone", entry({"include": True}), False),
+        ("dashed var name", {"vars": {"log-level": {}}, "env": {}}, True), ("spaced var name", {"vars": {"a b": {}}, "env": {}}, False), ("var named true", {"vars": {"true": {}}, "env": {}}, False),
         ("unknown source", entry("vault:///a"), False), ("no source", entry("/a/b"), False), ("empty name", entry("ssm://"), False),
         ("name with =", {"env": {"A=B": {"default": "x"}}}, False), ("empty variable name", {"env": {"": {"default": "x"}}}, False),
         ("var with nothing", var({}), True), ("var bad type", var({"type": "int"}), False), ("var from object", var({"from": {}}), False),
@@ -450,12 +461,16 @@ def schema(go):
     ]:
         r = go(conf, ["--var", "env=dev", "--", "true"] if "{env}" in json.dumps(conf) else ["--", "true"])
         if conf is example:
-            r = go(conf, ["--", "env"])
-            got = dict(l.split("=", 1) for l in r.stdout.splitlines() if l.split("=")[0] in example["env"])
+            x = go(conf, ["--", "env"])
+            got = dict(l.split("=", 1) for l in x.stdout.splitlines() if l.split("=")[0] in example["env"])
             check("example sets what it should", got == {
-                "DATABASE_URL": "db", "SHARED_API_KEY": "shared", "PINNED_KEY": "sign", "PARTNER_TOKEN": "by-arn", "DEBUG_TOKEN": "dbg",
+                "DATABASE_URL": "db", "SHARED_API_KEY": "shared", "PINNED_KEY": "sign", "PARTNER_TOKEN": "by-arn",
                 "LOG_LEVEL": "info", "CACHE_PREFIX": "app-dev", "MAX_CONNECTIONS": "10", "APP_ENV": "dev", "PORT": "3000",
-                "TELEMETRY": "false", "LOG_FORMAT": '{"env":"dev"}'}, r)
+                "TELEMETRY": "false", "PRIVILEGED_PORT": "false", "LOG_FORMAT": '{"env":"dev"}'}, x)
+            x = go(conf, ["--var", "debug=yes", "--", "sh", "-c", 'echo "$DEBUG_TOKEN|${PAGER_KEY-unset}"'])
+            check("example with debug on", x.stdout == "dbg|unset\n", x)
+            x = go(conf, ["--var", "env=prod", "--", "true"])
+            check("included entries are required", x.returncode == 1 and "PAGER_KEY" in x.stderr and "DEPLOY_KEY" not in x.stderr and "LEGACY_TOKEN" not in x.stderr, x)
         check(f"schema agrees: {name}", valid(conf) == ok == (r.returncode == 0), f"want {ok}, schema {valid(conf)}, cli {r}")
 
 

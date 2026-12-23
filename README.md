@@ -57,8 +57,25 @@ While this repo is private, `curl` can't reach the script without a token. From 
 | Key | Meaning |
 |---|---|
 | `from` | Source URI. `ssm:///a/b` is the parameter `/a/b`; `ssm://name`, ARNs and `:version` or `:label` work too |
-| `optional` | `true`, `false`, `"{var}"` or `"{!var}"`. A missing optional parameter is skipped; any other fails |
+| `include` | `true` (the default), `false` or a condition. When false, the entry is ignored: not fetched, set or checked |
+| `optional` | `true`, `false` (the default) or a condition. A missing optional parameter is skipped; any other fails |
 | `default` | Used when the parameter is missing. Without `from`, it's simply the value |
+
+**Expressions** go inside `{ }`, anywhere a var can. A condition is a single one that gives a boolean:
+
+```json
+"PAGER_KEY": { "from": "ssm:///app/{env}/PAGER_KEY", "include": "{env == 'prod' && !ci}" }
+```
+
+| Operators, loosest first | Works on |
+|---|---|
+| `\|\|` | booleans |
+| `&&` | booleans |
+| `==` `!=` | two values of the same type |
+| `<` `>` `<=` `>=` | numbers |
+| `!` | booleans |
+
+Text goes in single quotes, and parentheses group. Types never convert, so `port == '3000'` is an error when `port` is a number.
 
 Use `{{` and `}}` for literal braces. A variable that's already set and not empty is never overwritten or fetched.
 
