@@ -1,0 +1,47 @@
+/// STS `AssumeRole` and `AssumeRoleWithWebIdentity`.
+namespace envfuse
+
+priv const FORM: str = "application/x-www-form-urlencoded; charset=utf-8"
+
+pub fn form_body(params: Vec<(str, str)>) -> str {
+    let out = ""
+    for p in params {
+        if out.len() > 0 { out.push("&") }
+        out.push(p.0)
+        out.push("=")
+        std.url.encode_component(mut out, p.1)
+    }
+    out
+}
+
+priv fn sts_creds(r: Reply, via: str, what: str) -> Creds fails { Error } {
+    if r.status != 200 { fail err("$what failed: ${aws_problem(r)}") }
+    Creds {
+        access_key: xml_text(r.body, "AccessKeyId") ?? fail err("$what returned no credentials"),
+        secret_key: xml_text(r.body, "SecretAccessKey") ?? fail err("$what returned no credentials"),
+        token: .Some(xml_text(r.body, "SessionToken") ?? fail err("$what returned no credentials")),
+        via: via.clone(),
+    }
+}
+
+/// `params` are the caller's, `Action` and `Version` excluded.
+pub fn assume_role(source: Creds, area: str, params: Vec<(str, str)>) -> Creds needs { http.Client, std.sys.Env, std.sys.Clock } fails { Error } {
+    let base = endpoint(.Sts, area)?
+    let all: Vec<(str, str)> = [("Action", "AssumeRole"), ("Version", "2011-06-15")]
+    for p in params { all.push((p.0.clone(), p.1.clone())) }
+    let body = form_body(all)
+    let headers = sign_post(source, area, "sts", url_host(base), [("content-type", FORM)], body, amz_date(std.sys.Clock.wall()))
+    sts_creds(call(.Post, "$base/", headers, body)?, "assume-role", "AssumeRole")?
+}
+
+pub fn assume_role_with_web_identity(area: str, role: str, session: str, token: str) -> Creds needs { http.Client, std.sys.Env, std.sys.Clock } fails { Error } {
+    let base = endpoint(.Sts, area)?
+    let body = form_body([
+        ("Action", "AssumeRoleWithWebIdentity"),
+        ("Version", "2011-06-15"),
+        ("RoleArn", role.clone()),
+        ("RoleSessionName", session.clone()),
+        ("WebIdentityToken", token.clone()),
+    ])
+    sts_creds(call(.Post, "$base/", [("content-type", FORM)], body)?, "assume-role-with-web-identity", "AssumeRoleWithWebIdentity")?
+}

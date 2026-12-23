@@ -1,0 +1,4 @@
+namespace envfuse
+
+/// Release builds overwrite this with `scripts/release.blood` and never commit the result.
+pub const VERSION: str = "dev"

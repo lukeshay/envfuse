@@ -1,0 +1,151 @@
+/// Endpoints and requests for the AWS APIs this CLI calls.
+namespace envfuse
+
+/// Everything the AWS code touches outside the process.
+pub bundle Host = { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Tty }
+
+@derive(Copy, Eq)
+pub enum Service { Ssm, Sts, Sso, Oidc, Signin }
+
+pub fn Service.default_url(s: Service, area: str) -> str {
+    let suffix = if area.starts_with("cn-") { "amazonaws.com.cn" }
+        else if area.starts_with("eusc-") { "amazonaws.eu" }
+        else if area.starts_with("us-iso-") { "c2s.ic.gov" }
+        else if area.starts_with("us-isob-") { "sc2s.sgov.gov" }
+        else if area.starts_with("eu-isoe-") { "cloud.adc-e.uk" }
+        else if area.starts_with("us-isof-") { "csp.hci.ic.gov" }
+        else { "amazonaws.com" }
+    match s {
+        .Ssm => "https://ssm.$area.$suffix",
+        .Sts => "https://sts.$area.$suffix",
+        .Sso => "https://portal.sso.$area.$suffix",
+        .Oidc => "https://oidc.$area.$suffix",
+        .Signin => {
+            let home = if area.starts_with("cn-") { "signin.amazonaws.cn" }
+                else if area.starts_with("us-gov-") { "signin.amazonaws-us-gov.com" }
+                else if area.starts_with("eusc-") { "signin.amazonaws-eusc.eu" }
+                else if area.starts_with("us-iso-") { "signin.c2shome.ic.gov" }
+                else if area.starts_with("us-isob-") { "signin.sc2shome.sgov.gov" }
+                else if area.starts_with("eu-isoe-") { "signin.csphome.adc-e.uk" }
+                else if area.starts_with("us-isof-") { "signin.csphome.hci.ic.gov" }
+                else { "signin.aws.amazon.com" }
+            "https://$area.$home"
+        },
+    }
+}
+
+/// A region ends up in a hostname, so only its real alphabet is allowed.
+pub fn check_region(area: str) fails { Error } {
+    if area.is_empty() { fail err("the AWS region is empty") }
+    for i in 0..area.len() {
+        let c = area.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { fail err("\"$area\" is not an AWS region") }
+    }
+}
+
+/// `AWS_ENDPOINT_URL_<SERVICE>`, then `AWS_ENDPOINT_URL`, then the real endpoint.
+pub fn endpoint(s: Service, area: str) -> str needs { std.sys.Env } fails { Error } {
+    check_region(area)?
+    let id = match s { .Ssm => "SSM", .Sts => "STS", .Sso => "SSO", .Oidc => "SSO_OIDC", .Signin => "SIGNIN" }
+    let set = std.sys.Env.var_non_empty("AWS_ENDPOINT_URL_$id") ?? (std.sys.Env.var_non_empty("AWS_ENDPOINT_URL") ?? "")
+    if set.is_empty() { return s.default_url(area) }
+    let url = if set.ends_with("/") { set[0..set.len() - 1].clone() } else { set.clone() }
+    if url_host(url).is_empty() || url != "${url_scheme(url)}://${url_host(url)}" {
+        fail err("custom AWS endpoint \"$set\" must be http(s)://host[:port]")
+    }
+    url
+}
+
+pub fn url_scheme(url: str) -> str {
+    if url.starts_with("https://") { "https" } else if url.starts_with("http://") { "http" } else { "" }
+}
+
+/// `host[:port]`
+pub fn url_host(url: str) -> str {
+    let from = (url.find("://") ?? return "") + 3
+    let rest: str = url[from..].clone()
+    let end = std.num.min(rest.find("/") ?? rest.len(), rest.find("?") ?? rest.len())
+    rest[0..end].clone()
+}
+
+pub struct Reply { pub status: u16, pub body: str }
+
+/// One request, no retries. Transport failures come back as text without the URL's query or any body.
+pub fn send_once(method: http.Method, url: str, headers: Vec<(str, str)>, body: str, timeout_ms: u64) -> Reply needs { http.Client } fails { Error } {
+    let host = url_host(url)
+    let req = http.ClientRequest.new(method, url)
+    req.timeout = http.ClientTimeout { connect_ms: timeout_ms, headers_ms: timeout_ms, total_ms: timeout_ms * 2, idle_ms: timeout_ms }
+    try {
+        for h in headers { req.headers.set(h.0, h.1)? }
+        if body.len() > 0 { req.body = http.ClientBody.Bytes(std.bytes.of_str(body)) }
+        let r = http.Client.execute(req)?
+        Reply { status: r.status, body: std.text.from_utf8_slice(r.bytes())? }
+    } catch {
+        http.InvalidHeader.EmptyName | http.InvalidHeader.EmptyBearerToken => fail err("invalid header for $host"),
+        http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } => fail err("invalid header value for $host"),
+        http.ClientError.Request { kind, .. } => fail err("$host: ${request_problem(kind)}"),
+        http.ClientError.Response { .. } => fail err("$host: unreadable response"),
+        std.Malformed { .. } => fail err("$host: response is not UTF-8"),
+    }
+}
+
+priv fn request_problem(kind: http.RequestError) -> str {
+    match kind {
+        .Dns { .. } => "host not found",
+        .Connect { detail } => "could not connect ($detail)",
+        .Tls { detail, .. } => "TLS failed ($detail)",
+        .Timeout { .. } => "timed out",
+        .Transport { detail } | .BodyRead { detail } => "connection failed ($detail)",
+        _ => "request refused",
+    }
+}
+
+priv const ATTEMPTS: u64 = 3
+
+priv fn is_transient(r: Reply) -> bool {
+    r.status == 429 || r.status >= 500 || (r.status == 400 && r.body.contains("Throttl"))
+}
+
+/// An AWS API call: retries transport failures, throttling and 5xx with backoff.
+pub fn call(method: http.Method, url: str, headers: Vec<(str, str)>, body: str) -> Reply needs { http.Client, std.sys.Clock } fails { Error } {
+    let wait: i64 = 200
+    for i in 1..ATTEMPTS {
+        let r = try send_once(method, url, headers, body, 10_000)
+        if r is .Ok(ok) && !is_transient(ok) { return ok.clone() }
+        std.sys.Clock.sleep(std.time.millis(wait))
+        wait *= 2
+    }
+    send_once(method, url, headers, body, 10_000)?
+}
+
+pub fn get_str(v: std.json.Value, key: str) -> Option<str> {
+    let x = v.get_view(key) ?? return .None
+    x.as_str()
+}
+
+/// `Code: message` from an AWS error body, JSON or XML.
+pub fn aws_problem(r: Reply) -> str {
+    let code = ""
+    let msg = ""
+    if (try std.json.Value.parse(r.body)).ok() is .Some(v) {
+        code = get_str(v, "__type") ?? (get_str(v, "error") ?? (get_str(v, "Code") ?? ""))
+        msg = get_str(v, "message") ?? (get_str(v, "Message") ?? (get_str(v, "error_description") ?? ""))
+        // `com.amazonaws.ssm#AccessDeniedException`
+        if (try code.find("#")).ok() is .Some(at) { code = code[at + 1..].clone() }
+    } else {
+        code = xml_text(r.body, "Code") ?? ""
+        msg = xml_text(r.body, "Message") ?? ""
+    }
+    if code.is_empty() { code = "HTTP ${r.status}" }
+    if msg.is_empty() { code } else { "$code: $msg" }
+}
+
+/// The text of the first `<tag>` in `xml`.
+pub fn xml_text(xml: str, tag: str) -> Option<str> {
+    let open = "<$tag>"
+    let at = (try xml.find(open)).ok() ?? return .None
+    let from = at + open.len()
+    let end = (try xml.find_from("</$tag>", from)).ok() ?? return .None
+    let raw: str = xml[from..end].clone()
+    .Some(raw.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&"))
+}

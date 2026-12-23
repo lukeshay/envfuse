@@ -1,0 +1,134 @@
+/// The expressions inside `{ }`, loosest first:
+///
+///     a || b    a && b    == != < > <= >=    !a    (a)
+///
+/// Operands are vars, 'text', numbers, `true` and `false`. Types never convert: `==` needs the same
+/// type on both sides, ordering needs numbers, and `&& || !` need booleans. Both sides of `&&` and
+/// `||` are always checked, so a mistake can't hide behind the other side.
+namespace envfuse
+
+struct Expr {
+    src: str
+    at: u64
+    vars: Map<str, Var>
+}
+
+/// Evaluates `src`, the text between the braces.
+pub fn eval(src: str, vars: Map<str, Var>) -> Var fails { Error } {
+    let e = Expr { src: src.clone(), at: 0, vars: vars.clone() }
+    let v = e.any_of()?
+    e.space()
+    if e.at < src.len() { fail err("unexpected \"${src[e.at..]}\"") }
+    v
+}
+
+/// Var names have to be readable inside an expression.
+pub fn is_var_name(s: str) -> bool {
+    if s.is_empty() || s == "true" || s == "false" || !is_name_start(s.byte(0)) { return false }
+    for i in 0..s.len() { if !is_name_byte(s.byte(i)) { return false } }
+    true
+}
+
+fn is_name_start(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+fn is_name_byte(c: u8) -> bool { is_name_start(c) || (c >= '0' && c <= '9') || c == '-' || c == '.' }
+
+fn bool_var(on: bool) -> Var { Var { kind: .Boolean, text: if on { "true" } else { "false" } } }
+
+fn VarType.word(t: VarType) -> str {
+    match t { .String => "string", .Number => "number", .Boolean => "boolean" }
+}
+
+fn need_bool(v: Var, op: str) -> bool fails { Error } {
+    if v.kind != .Boolean { fail err("$op needs booleans, not a ${v.kind.word()}") }
+    v.text == "true"
+}
+
+fn number_of(v: Var) -> f64 fails { Error } {
+    let n = std.json.Value.parse(v.text) ?? fail err("bad number ${v.text}")
+    n.as_f64() ?? fail err("bad number ${v.text}")
+}
+
+fn Expr.space(mut e: Expr) {
+    while e.at < e.src.len() && (e.src.byte(e.at) == ' ' || e.src.byte(e.at) == '\t') { e.at += 1 }
+}
+
+/// Steps over `op` if it comes next.
+fn Expr.take(mut e: Expr, op: str) -> bool {
+    e.space()
+    if !e.src[e.at..].starts_with(op) { return false }
+    e.at += op.len()
+    true
+}
+
+fn Expr.any_of(mut e: Expr) -> Var fails { Error } {
+    let v = e.all_of()?
+    while e.take("||") {
+        let right = e.all_of()?
+        let a = need_bool(v, "||")?
+        let b = need_bool(right, "||")?
+        v = bool_var(a || b)
+    }
+    v
+}
+
+fn Expr.all_of(mut e: Expr) -> Var fails { Error } {
+    let v = e.comparison()?
+    while e.take("&&") {
+        let right = e.comparison()?
+        let a = need_bool(v, "&&")?
+        let b = need_bool(right, "&&")?
+        v = bool_var(a && b)
+    }
+    v
+}
+
+fn Expr.operator(mut e: Expr) -> str {
+    for op in ["==", "!=", "<=", ">=", "<", ">"] { if e.take(op) { return op.clone() } }
+    ""
+}
+
+fn Expr.comparison(mut e: Expr) -> Var fails { Error } {
+    let a = e.unary()?
+    let op = e.operator()
+    if op.is_empty() { return a }
+    let b = e.unary()?
+    if a.kind != b.kind { fail err("can't compare a ${a.kind.word()} with a ${b.kind.word()} using $op") }
+    if !e.operator().is_empty() { fail err("comparisons can't be chained; join them with &&") }
+    if op == "==" || op == "!=" {
+        let same = if a.kind == .Number { number_of(a)? == number_of(b)? } else { a.text == b.text }
+        return bool_var(same == (op == "=="))
+    }
+    if a.kind != .Number { fail err("$op needs numbers, not a ${a.kind.word()}") }
+    let x = number_of(a)?
+    let y = number_of(b)?
+    bool_var(match op { "<" => x < y, ">" => x > y, "<=" => x <= y, _ => x >= y })
+}
+
+fn Expr.unary(mut e: Expr) -> Var fails { Error } {
+    if e.take("!") {
+        let v = e.unary()?
+        return bool_var(!need_bool(v, "!")?)
+    }
+    if e.take("(") {
+        let v = e.any_of()?
+        if !e.take(")") { fail err("missing )") }
+        return v
+    }
+    e.space()
+    let from = e.at
+    if from >= e.src.len() { fail err("expression ends too early") }
+    let c = e.src.byte(from)
+    if c == '\'' {
+        let end = e.src.find_from("'", from + 1) ?? fail err("missing closing '")
+        e.at = end + 1
+        return Var { kind: .String, text: e.src[from + 1..end].clone() }
+    }
+    while e.at < e.src.len() && is_name_byte(e.src.byte(e.at)) { e.at += 1 }
+    if e.at == from { fail err("unexpected \"${e.src[from..]}\"") }
+    let word: str = e.src[from..e.at].clone()
+    if !is_name_start(c) { return Var.parse(word, .Number, word) ?? fail err("bad number $word") }
+    if word == "true" || word == "false" { return bool_var(word == "true") }
+    let v = e.vars.get_view(word) ?? fail err("unknown var \"$word\"")
+    v.to_owned()
+}

@@ -1,0 +1,57 @@
+# Builds and tests every platform. Called by CI and Release.
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version to stamp and package. Empty only builds and tests.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { name: macos-arm64, os: macos-15, target: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # Run on any CPU of the architecture, not just recent ones.
+      BLOOD_CPU: generic
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-dev
+      - uses: ./.github/actions/setup-blood
+      - run: blood pkg fetch
+      - if: inputs.version
+        run: blood run scripts/release.blood -- stamp "$VERSION"
+      - run: blood test
+      - run: blood build envfuse.main --target ${{ matrix.target }} -o ./envfuse
+      - name: Test the binary
+        run: |
+          test "$(./envfuse version)" = "envfuse ${VERSION:-dev}"
+          pip install -q -r test/requirements.txt
+          python3 test/e2e.py ./envfuse
+      - if: inputs.version
+        run: tar -czf envfuse-${{ matrix.name }}.tar.gz envfuse LICENSE README.md
+      - if: inputs.version
+        uses: actions/upload-artifact@v7
+        with:
+          name: envfuse-${{ matrix.name }}
+          path: envfuse-${{ matrix.name }}.tar.gz
+          if-no-files-found: error

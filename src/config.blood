@@ -1,0 +1,200 @@
+/// `envfuse.json`: parsing and validation. Unknown keys are errors, so typos surface.
+namespace envfuse
+
+pub enum VarSource {
+    Env { name: str }
+    File { path: str }
+    Value { text: str }
+}
+
+pub struct VarDecl {
+    pub name: str
+    pub kind: VarType
+    pub from: Vec<VarSource>
+}
+
+pub enum Flag {
+    Fixed { on: bool }
+    Template { text: str }
+}
+
+pub struct EnvEntry {
+    pub name: str
+    pub from: Option<str>
+    pub include: Flag
+    pub optional: Flag
+    pub fallback: Option<str>
+}
+
+pub struct Config {
+    pub vars: Vec<VarDecl>
+    pub ssm_region: Option<str>
+    pub env: Vec<EnvEntry>
+}
+
+priv fn only_keys(v: std.json.Value, at: str, allowed: Vec<str>) fails { Error } {
+    match v {
+        std.json.Value.Object { keys, .. } => {
+            for i in 0..keys.len() {
+                let key: str = keys.get(i).clone()
+                if !allowed.contains(key) { fail err("$at: unknown key \"$key\"") }
+                for j in 0..i {
+                    if keys.get(j) == key { fail err("$at: duplicate key \"$key\"") }
+                }
+            }
+        },
+        _ => fail err("$at must be an object"),
+    }
+}
+
+priv fn object_keys(v: std.json.Value, at: str) -> Vec<str> fails { Error } {
+    match v {
+        std.json.Value.Object { keys, .. } => {
+            let out: Vec<str> = []
+            for i in 0..keys.len() {
+                let key: str = keys.get(i).clone()
+                if out.contains(key) { fail err("$at: duplicate key \"$key\"") }
+                out.push(key)
+            }
+            out
+        },
+        _ => fail err("$at must be an object"),
+    }
+}
+
+priv fn text_of(v: std.json.Value, at: str) -> str fails { Error } {
+    v.as_str() ?? fail err("$at must be a string")
+}
+
+/// A string, number or boolean as text.
+priv fn scalar_of(v: std.json.Value, at: str) -> str fails { Error } {
+    if v.is_str() { return text_of(v, at)? }
+    if v.is_number() || v.is_bool() { return v.encode() }
+    fail err("$at must be a string, number or boolean")
+}
+
+priv fn parse_var_source(v: std.json.Value, at: str) -> VarSource fails { Error } {
+    only_keys(v, at, ["env", "file", "value"])?
+    if v.len() != 1 { fail err("$at needs exactly one of env, file or value") }
+    if v.get_view("env") is .Some(x) { return .Env(text_of(x, "$at.env")?) }
+    if v.get_view("file") is .Some(x) { return .File(text_of(x, "$at.file")?) }
+    if v.get_view("value") is .Some(x) { return .Value(scalar_of(x, "$at.value")?) }
+    fail err("$at needs exactly one of env, file or value")
+}
+
+priv fn parse_var(name: str, v: std.json.Value) -> VarDecl fails { Error } {
+    let at = "vars.$name"
+    if !is_var_name(name) { fail err("$at: a var name is letters, digits, _, - and ., starting with a letter or _") }
+    only_keys(v, at, ["type", "from"])?
+    let kind: VarType = .String
+    if v.get_view("type") is .Some(t) {
+        let word = text_of(t, "$at.type")?
+        kind = match word {
+            "string" => .String,
+            "number" => .Number,
+            "boolean" => .Boolean,
+            _ => fail err("$at.type must be string, number or boolean"),
+        }
+    }
+    let from: Vec<VarSource> = []
+    if v.get_view("from") is .Some(list) {
+        if !list.is_array() { fail err("$at.from must be a list") }
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(item) { from.push(parse_var_source(item, "$at.from[$i]")?) }
+        }
+    }
+    VarDecl { name: name.clone(), kind, from }
+}
+
+priv fn is_env_name(name: str) -> bool {
+    name.len() > 0 && !name.contains("=") && !name.contains("\0")
+}
+
+priv fn parse_flag(v: std.json.Value, key: str, at: str, missing: bool) -> Flag fails { Error } {
+    let x = v.get_view(key) ?? return .Fixed(missing)
+    if x.as_bool() is .Some(on) { .Fixed(on) } else { .Template(text_of(x, "$at.$key")?) }
+}
+
+priv fn parse_entry(name: str, v: std.json.Value) -> EnvEntry fails { Error } {
+    let at = "env.$name"
+    if !is_env_name(name) { fail err("$at is not a valid variable name") }
+    if v.is_str() {
+        return EnvEntry { name: name.clone(), from: .Some(text_of(v, at)?), include: .Fixed(true), optional: .Fixed(false), fallback: .None }
+    }
+    only_keys(v, at, ["from", "include", "optional", "default"])?
+    let from: Option<str> = .None
+    let fallback: Option<str> = .None
+    if v.get_view("from") is .Some(x) { from = .Some(text_of(x, "$at.from")?) }
+    if v.get_view("default") is .Some(x) { fallback = .Some(scalar_of(x, "$at.default")?) }
+    if from.is_none() && fallback.is_none() { fail err("$at needs from or default") }
+    EnvEntry {
+        name: name.clone(),
+        from,
+        include: parse_flag(v, "include", at, true)?,
+        optional: parse_flag(v, "optional", at, false)?,
+        fallback,
+    }
+}
+
+pub fn Config.parse(text: str) -> Config fails { Error } {
+    let root = try { std.json.Value.parse(text)? } catch {
+        std.json.Bad { .. } => fail err("not valid JSON"),
+    }
+    only_keys(root, "config", ["$$schema", "vars", "defaults", "env"])?
+    let vars: Vec<VarDecl> = []
+    if root.get_view("vars") is .Some(v) {
+        for name in object_keys(v, "vars")? {
+            if v.get_view(name) is .Some(item) { vars.push(parse_var(name, item)?) }
+        }
+    }
+    let ssm_region: Option<str> = .None
+    if root.get_view("defaults") is .Some(d) {
+        only_keys(d, "defaults", ["ssm"])?
+        if d.get_view("ssm") is .Some(s) {
+            only_keys(s, "defaults.ssm", ["region"])?
+            if s.get_view("region") is .Some(r) { ssm_region = .Some(text_of(r, "defaults.ssm.region")?) }
+        }
+    }
+    let env: Vec<EnvEntry> = []
+    let e = root.get_view("env") ?? fail err("config needs an env object")
+    for name in object_keys(e, "env")? {
+        if e.get_view(name) is .Some(item) { env.push(parse_entry(name, item)?) }
+    }
+    Config { vars, ssm_region, env }
+}
+
+/// Resolves every var: `--var` first, then its `from` list in order. Empty env vars and files count
+/// as unset. A var nothing sets is left out and only fails where a template uses it.
+pub fn resolve_vars(decls: Vec<VarDecl>, given: Map<str, str>, dir: str) -> Map<str, Var>
+    needs { std.sys.Env, std.sys.Fs } fails { Error }
+{
+    for name in given.keys_view() {
+        let known = false
+        for d in decls { if d.name == name { known = true } }
+        if !known { fail err("--var $name is not declared in vars") }
+    }
+    let out: Map<str, Var> = Map.new()
+    for d in decls {
+        let found: Option<str> = given.get_cloned(d.name)
+        for s in d.from {
+            if found.is_some() { break }
+            found = match s {
+                .Env(name) => std.sys.Env.var_non_empty(name),
+                .File(path) => read_var_file(std.path.join(dir, path))?,
+                .Value(text) => .Some(text.clone()),
+            }
+        }
+        if found is .Some(raw) { out.insert(d.name.clone(), Var.parse(d.name, d.kind, raw)?) }
+    }
+    out
+}
+
+priv fn read_var_file(path: str) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound => return .None,
+        std.sys.IoError { .. } => fail err("cannot read $path"),
+        std.Malformed { .. } => fail err("$path is not UTF-8"),
+    }
+    let t = text.trim()
+    if t.is_empty() { .None } else { .Some(t) }
+}

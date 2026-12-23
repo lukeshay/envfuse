@@ -1,0 +1,112 @@
+/// The JSON Schema for `envfuse.json`. Keep it in step with `config.blood`; `test/e2e.py` checks
+/// that both accept and refuse the same configs.
+namespace envfuse
+
+pub const SCHEMA: str = """
+{
+  "$$schema": "http://json-schema.org/draft-07/schema#",
+  "$$id": "https://github.com/lukeshay/envfuse/releases/latest/download/envfuse.schema.json",
+  "title": "envfuse config",
+  "type": "object",
+  "required": ["env"],
+  "additionalProperties": false,
+  "properties": {
+    "$$schema": { "type": "string" },
+    "vars": {
+      "description": "Values for {name} templates. Set one with --var name=value, or list where to look.",
+      "type": "object",
+      "propertyNames": { "pattern": "^(?!(true|false)$$)[A-Za-z_][A-Za-z0-9_.-]*$$" },
+      "additionalProperties": { "$$ref": "#/definitions/var" }
+    },
+    "defaults": {
+      "description": "Settings shared by every reference to a source.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ssm": {
+          "description": "AWS SSM Parameter Store.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "region": {
+              "description": "AWS region. AWS_REGION overrides it.",
+              "type": "string",
+              "pattern": "^[a-z0-9-]+$$"
+            }
+          }
+        }
+      }
+    },
+    "env": {
+      "description": "Environment variables to set. One that is already set and not empty is left alone.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[^=]+$$" },
+      "additionalProperties": {
+        "anyOf": [{ "$$ref": "#/definitions/uri" }, { "$$ref": "#/definitions/entry" }]
+      }
+    }
+  },
+  "definitions": {
+    "scalar": { "type": ["string", "number", "boolean"] },
+    "uri": {
+      "description": "Where the value comes from, such as ssm:///app/{env}/API_KEY.",
+      "type": "string",
+      "pattern": "^(ssm://.|[{])"
+    },
+    "condition": {
+      "description": "An expression that gives a boolean, such as {env == 'prod' && !ci}.",
+      "type": "string",
+      "pattern": "^[{][^{].*[}]$$"
+    },
+    "var": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "description": "For boolean, false, 0, no, off and empty are false and anything else is true.",
+          "enum": ["string", "number", "boolean"],
+          "default": "string"
+        },
+        "from": {
+          "description": "Tried in order; the first with a value wins.",
+          "type": "array",
+          "items": { "$$ref": "#/definitions/varSource" }
+        }
+      }
+    },
+    "varSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "env": { "description": "An environment variable.", "type": "string" },
+        "file": { "description": "A file's trimmed contents. The path is relative to this config.", "type": "string" },
+        "value": { "description": "A fixed value.", "$$ref": "#/definitions/scalar" }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [{ "required": ["from"] }, { "required": ["default"] }],
+      "properties": {
+        "from": { "$$ref": "#/definitions/uri" },
+        "include": {
+          "description": "When false, the variable is skipped entirely. Takes a boolean or a condition.",
+          "anyOf": [{ "type": "boolean" }, { "$$ref": "#/definitions/condition" }],
+          "default": true
+        },
+        "optional": {
+          "description": "Skip the variable when the value is missing, instead of failing. Takes a boolean or a condition.",
+          "anyOf": [{ "type": "boolean" }, { "$$ref": "#/definitions/condition" }],
+          "default": false
+        },
+        "default": {
+          "description": "Used when the value is missing, or always if there is no from. Can use {expressions}.",
+          "type": ["string", "number", "boolean"]
+        }
+      }
+    }
+  }
+}
+"""

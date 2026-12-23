@@ -1,0 +1,88 @@
+/// Turns the config's `env` into variables. To add a source: a scheme in `parse_ref` and an arm in
+/// `fetch`.
+namespace envfuse
+
+@derive(Copy, Eq)
+pub enum Source { Ssm }
+
+pub struct Ref { pub source: Source, pub name: str }
+
+pub fn parse_ref(uri: str) -> Ref fails { Error } {
+    let at = uri.find("://") ?? fail err("\"$uri\" must look like ssm:///path/to/parameter")
+    let scheme: str = uri[0..at].clone()
+    let name: str = uri[at + 3..].clone()
+    let source: Source = match scheme {
+        "ssm" => .Ssm,
+        _ => fail err("unknown source \"$scheme\" in \"$uri\" (supported: ssm)"),
+    }
+    if name.is_empty() { fail err("\"$uri\" has no parameter name") }
+    Ref { source, name }
+}
+
+/// One variable still to resolve once the environment has had its say.
+pub struct Want {
+    pub env: str
+    pub ref: Option<Ref>
+    pub optional: bool
+    pub fallback: Option<str>
+}
+
+priv fn Flag.is_on(f: Flag, vars: Map<str, Var>) -> bool fails { Error } {
+    match f {
+        .Fixed(on) => on,
+        .Template(t) => render_bool(t, vars)?,
+    }
+}
+
+/// Entries already set in the environment (and not empty) win, so they're dropped here, as are those
+/// not included. The rest of an entry that isn't included is never looked at.
+pub fn plan(entries: Vec<EnvEntry>, vars: Map<str, Var>) -> Vec<Want> needs { std.sys.Env } fails { Error } {
+    let out: Vec<Want> = []
+    for e in entries {
+        if std.sys.Env.var_non_empty(e.name).is_some() { continue }
+        let r: Option<Ref> = .None
+        let fallback: Option<str> = .None
+        let optional = false
+        try {
+            if !e.include.is_on(vars)? { continue }
+            if e.from is .Some(uri) { r = .Some(parse_ref(render(uri, vars)?)?) }
+            if e.fallback is .Some(t) { fallback = .Some(render(t, vars)?) }
+            optional = e.optional.is_on(vars)?
+        } catch { Error { msg } => fail err("env.${e.name}: $msg") }
+        out.push(Want { env: e.name.clone(), ref: move r, optional, fallback })
+    }
+    out
+}
+
+/// Every variable to set. Fails with all the missing required ones at once.
+pub fn settle(wants: Vec<Want>, got: Map<str, str>) -> Vec<(str, str)> fails { Error } {
+    let out: Vec<(str, str)> = []
+    let missing = ""
+    for w in wants {
+        let value: Option<str> = if w.ref is .Some(r) { got.get_cloned(r.name) } else { .None }
+        if value is .Some(v) {
+            out.push((w.env.clone(), v.clone()))
+        } else if w.fallback is .Some(v) {
+            out.push((w.env.clone(), v.clone()))
+        } else if !w.optional {
+            if w.ref is .Some(r) { missing.push("\n  ${w.env} (ssm://${r.name})") }
+        }
+    }
+    if !missing.is_empty() { fail err("missing required parameters:$missing") }
+    out
+}
+
+/// AWS is only contacted when something needs it.
+pub fn fetch(wants: Vec<Want>, profile: Option<str>, ssm_region: Option<str>) -> Map<str, str> needs { Host } fails { Error } {
+    let names: Vec<str> = []
+    for w in wants {
+        if w.ref is .Some(r) {
+            match r.source { .Ssm => if !names.contains(r.name) { names.push(r.name.clone()) } }
+        }
+    }
+    if names.is_empty() { return Map.new() }
+    let a = load_aws(profile)?
+    a.area = pick_region(a, ssm_region)?
+    check_region(a.area)?
+    ssm_get(find_creds(a)?, a.area, names)?
+}
