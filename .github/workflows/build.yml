@@ -56,17 +56,15 @@ jobs:
           path: envfuse-${{ matrix.name }}.tar.gz
           if-no-files-found: error
 
-  # Blood has no compiler for these platforms, so they're compiled elsewhere, then tested on the real thing.
+  # Blood's compiler doesn't run on these platforms, so they're compiled on Linux, then linked and
+  # tested on the real thing.
   compile:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: macos-x64, os: macos-15, args: --target macos-x64 -o ./out/envfuse }
-          # Linking needs the Windows SDK, so this stops at LLVM IR.
-          - { name: windows-x64, os: ubuntu-24.04, args: --target windows-x64 --emit ir -o ./out }
-    name: compile (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
+        target: [macos-x64, windows-x64]
+    name: compile (${{ matrix.target }})
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       BLOOD_CPU: generic
@@ -78,12 +76,18 @@ jobs:
       - uses: ./.github/actions/setup-blood
       - run: blood pkg fetch
       - run: blood run scripts/release.blood -- stamp "$VERSION"
-      - run: mkdir out && blood build envfuse.main ${{ matrix.args }}
+      - run: blood build envfuse.main --target ${{ matrix.target }} --emit ir -o ./out
+      # Intel Macs can't express Blood's offsets between functions in separate object files.
+      - if: matrix.target == 'macos-x64'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q clang-18 llvm-18
+          llvm-link-18 out/*.ll -o one.bc
+          clang-18 $(sed -n 's/^cflags: //p' out/MANIFEST.txt) -c one.bc -o one.o
+          rm out/* && mv one.o out/
       - uses: actions/upload-artifact@v7
         with:
-          name: compiled-${{ matrix.name }}
+          name: compiled-${{ matrix.target }}
           path: out
-          include-hidden-files: true
           if-no-files-found: error
 
   finish:
@@ -115,7 +119,7 @@ jobs:
           name: compiled-${{ matrix.name }}
           path: out
       - if: runner.os == 'macOS'
-        run: mv out/envfuse envfuse && chmod +x envfuse
+        run: clang out/one.o -o envfuse
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
