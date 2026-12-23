@@ -25,7 +25,7 @@ pub struct Aws {
 }
 
 pub fn expand_home(path: str, home: str) -> str {
-    if path == "~" { home.clone() } else if path.starts_with("~/") { "$home${path[1..]}" } else { path.clone() }
+    if path == "~" { home.clone() } else if path.starts_with("~/") || (on_windows() && path.starts_with("~\\")) { "$home${path[1..]}" } else { path.clone() }
 }
 
 priv fn read_ini(path: str) -> Map<str, Map<str, str>> needs { std.sys.Fs } fails { Error } {
@@ -178,7 +178,7 @@ priv fn role_source(a: Aws, own: Map<str, str>, profile: str, visited: Vec<str>)
 
 /// `credential_process` output, version 1.
 priv fn process_creds(command: str) -> Creds needs { std.sys.Process } fails { Error } {
-    let argv = shell_words(command)?
+    let argv = command_words(command)?
     if argv.is_empty() { fail err("credential_process is empty") }
     let cmd = std.sys.command(argv[0])
     for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
@@ -193,6 +193,41 @@ priv fn process_creds(command: str) -> Creds needs { std.sys.Process } fails { E
         token: get_str(v, "SessionToken"),
         via: "custom-process",
     }
+}
+
+/// Splits a command line the way the platform does.
+pub fn command_words(line: str) -> Vec<str> fails { Error } {
+    if on_windows() { windows_words(line)? } else { shell_words(line)? }
+}
+
+/// Splits like a Windows program: only double quotes, and backslashes only escape before one.
+pub fn windows_words(line: str) -> Vec<str> fails { Error } {
+    let out: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let open = false
+    let quoted = false
+    let slashes: u64 = 0
+    for c in std.bytes.of_str(line) {
+        if c == '\\' { slashes += 1; open = true; continue }
+        for _ in 0..if c == '"' { slashes / 2 } else { slashes } { word.push_byte('\\') }
+        let escaped = c == '"' && slashes % 2 == 1
+        slashes = 0
+        if c == '"' && !escaped {
+            quoted = !quoted
+            open = true
+        } else if (c == ' ' || c == '\t') && !quoted {
+            if open { out.push(word.to_str() ?? "") }
+            word.clear()
+            open = false
+        } else {
+            word.push_byte(c)
+            open = true
+        }
+    }
+    for _ in 0..slashes { word.push_byte('\\') }
+    if quoted { fail err("credential_process has an unclosed quote") }
+    if open { out.push(word.to_str() ?? "") }
+    out
 }
 
 /// Splits like a POSIX shell, without expansions.

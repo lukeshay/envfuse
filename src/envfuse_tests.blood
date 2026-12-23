@@ -108,6 +108,19 @@ test "versions compare as numbers" {
     for bad in ["dev", "", "1.2", "1.2.3.4", "1..2", "v1.2.3", "1.2.3-rc1"] { assert !is_newer(bad, "0.0.0") && !is_newer("9.9.9", bad) }
 }
 
+test "windows_words splits like a Windows program" {
+    assert windows_words("\"C:\\Program Files\\x.exe\"  'a b' c:\\d\\ \"\"")? == ["C:\\Program Files\\x.exe", "'a", "b'", "c:\\d\\", ""]
+    assert windows_words("a\\\"b \"c\\\\\" d")? == ["a\"b", "c\\", "d"]
+    assert (try windows_words("\"a")).is_err()
+}
+
+test "batch arguments can't break out" {
+    assert is_batch("C:\\n\\NPM.CMD") && is_batch("x.bat") && !is_batch("x.exe")
+    let line = batch_line("C:\\a b\\npm.cmd", ["npm", "run", "a & b", "%PATH%", "say \"hi\"", "end\\"])
+    assert line == .Some("\"C:\\a b\\npm.cmd\" \"run\" \"a & b\" \"%%cd:~,%PATH%%cd:~,%\" \"say \"\"hi\"\"\" \"end\\\\\"")
+    assert batch_line("x.cmd", ["x", "a\nb"]).is_none()
+}
+
 test "xml_text unescapes once" {
     assert xml_text("<A><B>x&amp;lt;y</B></A>", "B") == .Some("x&lt;y")
     assert xml_text("<A/>", "B") == .None

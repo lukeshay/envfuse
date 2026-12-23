@@ -55,3 +55,84 @@ jobs:
           name: envfuse-${{ matrix.name }}
           path: envfuse-${{ matrix.name }}.tar.gz
           if-no-files-found: error
+
+  # Blood has no compiler for these platforms, so they're compiled elsewhere, then tested on the real thing.
+  compile:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-x64, os: macos-15, args: --target macos-x64 -o ./out/envfuse }
+          # Linking needs the Windows SDK, so this stops at LLVM IR.
+          - { name: windows-x64, os: ubuntu-24.04, args: --target windows-x64 --emit ir -o ./out }
+    name: compile (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      BLOOD_CPU: generic
+      VERSION: ${{ inputs.version || '0.0.1' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - run: blood pkg fetch
+      - run: blood run scripts/release.blood -- stamp "$VERSION"
+      - run: mkdir out && blood build envfuse.main ${{ matrix.args }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compiled-${{ matrix.name }}
+          path: out
+          include-hidden-files: true
+          if-no-files-found: error
+
+  finish:
+    needs: compile
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-x64, os: macos-15-intel, archive: envfuse-macos-x64.tar.gz }
+          - { name: windows-x64, os: windows-2025, archive: envfuse-windows-x64.zip }
+    name: finish (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ inputs.version || '0.0.1' }}
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v8
+        with:
+          name: compiled-${{ matrix.name }}
+          path: out
+      - if: runner.os == 'macOS'
+        run: mv out/envfuse envfuse && chmod +x envfuse
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./out/bootstrap.ps1
+          Copy-Item out/blood0.exe envfuse.exe
+      - name: Test the binary
+        run: |
+          test "$(./envfuse version | tr -d '\r')" = "envfuse $VERSION"
+          python -m pip install -q -r test/requirements.txt
+          python test/e2e.py ./envfuse
+      - if: inputs.version && runner.os == 'macOS'
+        run: tar -czf ${{ matrix.archive }} envfuse LICENSE README.md
+      - if: inputs.version && runner.os == 'Windows'
+        run: 7z a ${{ matrix.archive }} envfuse.exe LICENSE README.md
+      - if: inputs.version
+        uses: actions/upload-artifact@v7
+        with:
+          name: envfuse-${{ matrix.name }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error

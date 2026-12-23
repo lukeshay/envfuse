@@ -13,7 +13,7 @@ Secrets are never written to disk. envfuse is a single binary that doesn't need 
 
 ## Install
 
-On Linux (x64, arm64) or macOS (Apple silicon):
+On Linux or macOS:
 
 ```sh
 curl -fsSL https://github.com/lukeshay/envfuse/releases/latest/download/install.sh | sh
@@ -24,6 +24,16 @@ This installs to `~/.local/bin`. To choose the version or folder:
 ```sh
 curl -fsSL https://github.com/lukeshay/envfuse/releases/latest/download/install.sh | sh -s -- --version 0.1.0 --dir /usr/local/bin
 ```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://github.com/lukeshay/envfuse/releases/latest/download/install.ps1 | iex
+```
+
+This installs to `%LOCALAPPDATA%\Programs\envfuse` and adds it to your `PATH`. Set `$env:ENVFUSE_VERSION` or `$env:ENVFUSE_DIR` first to choose the version or folder.
+
+There are builds for x64 and arm64 on Linux and macOS, and for x64 on Windows. Blood's Windows support is experimental.
 
 ## Quick start
 
@@ -67,7 +77,7 @@ curl -fsSL https://github.com/lukeshay/envfuse/releases/latest/download/install.
 | `--var <name=value>` | Sets a var that the config declares. Repeat it to set more |
 | `--profile <name>` | Uses this AWS profile, ignoring any AWS credentials in the environment |
 
-Your command replaces the envfuse process, so signals, input, output and the exit code all behave as if you'd run it directly. If envfuse fails first, it exits with 1, or with 127 if it can't find the command.
+Your command replaces the envfuse process, so signals, input, output and the exit code all behave as if you'd run it directly. Windows can't do that, so there envfuse waits for your command and passes on its exit code. If envfuse fails first, it exits with 1, or with 127 if it can't find the command.
 
 envfuse checks for a new release at most once a day, and tells you if there is one. It only checks when you're at a terminal, never in CI. Set `ENVFUSE_NO_UPDATE_CHECK=1` to turn it off.
 

@@ -68,7 +68,7 @@ jobs:
           git tag "$TAG"
       - name: Draft the release
         run: |
-          cp install.sh dist/
+          cp install.sh install.ps1 dist/
           tar -xzf dist/envfuse-linux-x64.tar.gz -C "$RUNNER_TEMP" envfuse
           "$RUNNER_TEMP/envfuse" schema > dist/envfuse.schema.json
           (cd dist && sha256sum -- * > ../checksums.txt && mv ../checksums.txt .)

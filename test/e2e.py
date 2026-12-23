@@ -7,7 +7,7 @@ access key. The fake checks each SigV4 signature with botocore's signer and each
     pip install -r test/requirements.txt
     blood build envfuse.main -o ./envfuse && python3 test/e2e.py
 """
-import base64, datetime, hashlib, io, json, os, platform, pty, re, stat, subprocess, sys, tarfile, tempfile, threading, time
+import base64, datetime, hashlib, io, json, os, platform, re, stat, subprocess, sys, tarfile, tempfile, threading, time, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -19,7 +19,9 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from jsonschema import Draft7Validator
 
-BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "envfuse")
+WINDOWS = sys.platform == "win32"
+EXE = ".exe" if WINDOWS else ""
+BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "envfuse").removesuffix(EXE) + EXE
 KEY = ec.generate_private_key(ec.SECP256R1())
 PARAMS = {f"/app/dev/P{i}": f"value-{i}" for i in range(25)}
 PARAMS |= {"/app/dev/DATABASE_URL": "db", "shared-api-key": "shared", "/app/dev/SIGNING_KEY": "sign", "/app/dev/DEBUG_TOKEN": "dbg"}
@@ -192,21 +194,29 @@ class Fake(BaseHTTPRequestHandler):
 
 
 def build_assets():
-    system = {"Linux": "linux", "Darwin": "macos"}[platform.system()]
-    cpu = {"x86_64": "x64", "aarch64": "arm64", "arm64": "arm64"}[platform.machine()]
-    program, buf = b"#!/bin/sh\necho envfuse 99.0.0\n", io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as t:
-        info = tarfile.TarInfo("envfuse")
-        info.size, info.mode = len(program), 0o755
-        t.addfile(info, io.BytesIO(program))
-    archive = f"envfuse-{system}-{cpu}.tar.gz"
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../install.sh"), "rb") as f:
-        installer = f.read()
-    return {"install.sh": installer, archive: buf.getvalue(), "checksums.txt": f"{hashlib.sha256(buf.getvalue()).hexdigest()}  {archive}\n".encode()}
+    """The files of release 99.0.0 for this platform, and the program inside."""
+    buf = io.BytesIO()
+    if WINDOWS:
+        installer, archive = "install.ps1", "envfuse-windows-x64.zip"
+        with open(BIN, "rb") as f, zipfile.ZipFile(buf, "w") as z:
+            program = f.read() + b"99.0.0"
+            z.writestr("envfuse.exe", program)
+    else:
+        system = {"Linux": "linux", "Darwin": "macos"}[platform.system()]
+        cpu = {"x86_64": "x64", "aarch64": "arm64", "arm64": "arm64"}[platform.machine()]
+        installer, archive = "install.sh", f"envfuse-{system}-{cpu}.tar.gz"
+        program = b"#!/bin/sh\necho envfuse 99.0.0\n"
+        with tarfile.open(fileobj=buf, mode="w:gz") as t:
+            info = tarfile.TarInfo("envfuse")
+            info.size, info.mode = len(program), 0o755
+            t.addfile(info, io.BytesIO(program))
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", installer), "rb") as f:
+        script = f.read()
+    return program, {installer: script, archive: buf.getvalue(), "checksums.txt": f"{hashlib.sha256(buf.getvalue()).hexdigest()}  {archive}\n".encode()}
 
 
 RELEASES = "/lukeshay/envfuse/releases"
-ASSETS = build_assets()
+NEW_PROGRAM, ASSETS = build_assets()
 latest = ["99.0.0"]
 server = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
 threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -235,7 +245,8 @@ class Home:
             json.dump({"env": {"WHO": "ssm:///who"}}, f)
 
     def env(self, extra):
-        return {"HOME": self.dir, "PATH": os.environ["PATH"], "AWS_REGION": "us-west-2", "AWS_DEFAULT_REGION": "us-west-2", "AWS_ENDPOINT_URL": URL,
+        system = {k: os.environ[k] for k in ("SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP") if WINDOWS and k in os.environ}
+        return {**system, "HOME": self.dir, "USERPROFILE": self.dir, "PATH": os.environ["PATH"], "AWS_REGION": "us-west-2", "AWS_DEFAULT_REGION": "us-west-2", "AWS_ENDPOINT_URL": URL,
                 "AWS_EC2_METADATA_DISABLED": "true", **{k: v.replace("$HOME", self.dir).replace("$URL", URL) for k, v in extra.items()}}
 
     def read(self, name):
@@ -297,7 +308,7 @@ def login_file(left, fmt=serialization.PrivateFormat.TraditionalOpenSSL):
 
 
 LOGIN = f"login_session = {SESSION}\n"
-PROC = "credential_process = $HOME/proc.sh 'a b'\n"
+PROC = 'credential_process = sh "$HOME/proc.sh" "a b"\n'
 PROC_FILE = {"proc.sh": '#!/bin/sh\n[ "$1" = "a b" ] || exit 1\necho \'{"Version":1,"AccessKeyId":"PROC","SecretAccessKey":"secret-PROC"}\'\n'}
 ENV = {"AWS_ACCESS_KEY_ID": "ENV", "AWS_SECRET_ACCESS_KEY": "secret-ENV", "AWS_SESSION_TOKEN": "env-token"}
 CONTAINER = {"AWS_CONTAINER_CREDENTIALS_FULL_URI": "$URL/container", "AWS_CONTAINER_AUTHORIZATION_TOKEN": "container-secret"}
@@ -352,7 +363,7 @@ def credentials():
     path = f".aws/sso/cache/{sha1('corp')}.json"
     saved = h.read(path)
     mode = stat.S_IMODE(os.stat(os.path.join(h.dir, path)).st_mode)
-    check("sso refresh is saved privately", (saved["accessToken"], saved["refreshToken"], saved["clientId"], saved["startUrl"], mode) == ("sso-fresh", "refresh-2", "cid", START, 0o600), f"{saved} {mode:o}")
+    check("sso refresh is saved privately", (saved["accessToken"], saved["refreshToken"], saved["clientId"], saved["startUrl"], WINDOWS or mode == 0o600) == ("sso-fresh", "refresh-2", "cid", START, True), f"{saved} {mode:o}")
     same("sso failed refresh uses the live token", SSO_KEY, lambda: Home(SSO_SESSION, files=sso_file("sso-good", 300, **{**REFRESH, "refreshToken": "bad"})))
     same("aws login", "LOGIN1", lambda: Home("[default]\n" + LOGIN, files=login_file(800)))
     same("shared beats aws login", "SHARED", lambda: Home("[default]\n" + LOGIN, "[default]\n" + keys("SHARED"), login_file(800)))
@@ -511,6 +522,8 @@ def schema(go):
 
 def on_terminal(h, args, env):
     """Runs with stderr on a terminal. Gives (exit code, stdout, stderr)."""
+    import pty
+
     ours, theirs = pty.openpty()
     p = subprocess.Popen([BIN, *args], cwd=h.dir, env=h.env({"ENVFUSE_HOST": URL, **env}), stdout=subprocess.PIPE, stderr=theirs, text=True)
     out, _ = p.communicate(timeout=60)
@@ -523,14 +536,7 @@ def on_terminal(h, args, env):
     return p.returncode, out, err[:-1].decode()
 
 
-def updates():
-    print("updates")
-    version = subprocess.run([BIN, "version"], capture_output=True, text=True).stdout.split()[1]
-    if version == "dev":
-        r = run(Home(), ["update"], {"ENVFUSE_HOST": URL})
-        check("a local build can't update", r.returncode == 1 and "local build" in r.stderr, r)
-        print("skip the rest: needs a build with a version (blood run scripts/release.blood -- stamp 0.0.1)")
-        return
+def notices(version):
     notice = f"envfuse 99.0.0 is available (you have {version})."
     h = Home()
     log.clear()
@@ -557,46 +563,76 @@ def updates():
     for name, env in [("CI", {"CI": "true"}), ("ENVFUSE_NO_UPDATE_CHECK", {"ENVFUSE_NO_UPDATE_CHECK": "1"})]:
         code, out, err = on_terminal(Home(), ["version"], env)
         check(f"{name} turns the check off", err == "" and log == [], (err, log))
+
+
+def updates():
+    print("updates")
+    version = subprocess.run([BIN, "version"], capture_output=True, text=True).stdout.split()[1]
+    if version == "dev":
+        r = run(Home(), ["update"], {"ENVFUSE_HOST": URL})
+        check("a local build can't update", r.returncode == 1 and "local build" in r.stderr, r)
+        print("skip the rest: needs a build with a version (blood run scripts/release.blood -- stamp 0.0.1)")
+        return
+    if not WINDOWS:
+        notices(version)
+    log.clear()
     r = run(Home(), ["version"], {"ENVFUSE_HOST": URL})
     check("so does stderr not being a terminal", r.stderr == "" and log == [], (r, log))
 
     def copy(name="envfuse"):
+        """An installed copy, and a link to it."""
         h = Home()
         os.makedirs(os.path.join(h.dir, "opt"))
-        os.makedirs(os.path.join(h.dir, "bin"))
-        path = os.path.join(h.dir, "opt", name)
+        path, link = os.path.join(h.dir, "opt", name + EXE), os.path.join(h.dir, "envfuse" + EXE)
         with open(BIN, "rb") as src, open(path, "wb") as dst:
             dst.write(src.read())
         os.chmod(path, 0o755)
-        os.symlink(path, os.path.join(h.dir, "bin/envfuse"))
-        return h, path
+        os.symlink(path, link)
+        return h, path, link
 
-    def update(h):
-        env = h.env({"ENVFUSE_HOST": URL})
-        env["PATH"] = f"{h.dir}/bin:{env['PATH']}"
-        return subprocess.run(["envfuse", "update"], cwd=h.dir, env=env, executable=os.path.join(h.dir, "bin/envfuse"), capture_output=True, text=True, timeout=60)
+    def update(h, link):
+        return subprocess.run([link, "update"], cwd=h.dir, env=h.env({"ENVFUSE_HOST": URL, "GITHUB_ACTIONS": "true"}), capture_output=True, text=True, timeout=120)
 
-    ask = lambda path: subprocess.run([path, "version"], capture_output=True, text=True).stdout.strip()
-    h, path = copy()
-    r = update(h)
-    check("update replaces the program behind a link", r.returncode == 0 and ask(path) == "envfuse 99.0.0" and os.path.islink(os.path.join(h.dir, "bin/envfuse")), r)
+    def holds(path, want):
+        with open(path, "rb") as f:
+            return f.read() == want
+
+    with open(BIN, "rb") as f:
+        old = f.read()
+    h, path, link = copy()
+    r = update(h, link)
+    check("update replaces the program behind a link", r.returncode == 0 and holds(path, NEW_PROGRAM) and os.path.islink(link), r)
     latest[0] = version
-    h, path = copy()
-    r = update(h)
-    check("update when already current", r.returncode == 0 and "is the latest version" in r.stdout and ask(path) == f"envfuse {version}", r)
+    h, path, link = copy()
+    r = update(h, link)
+    check("update when already current", r.returncode == 0 and "is the latest version" in r.stdout and holds(path, old), r)
     latest[0] = "99.0.0"
-    h, path = copy("other")
-    r = update(h)
-    check("update refuses a renamed program", r.returncode == 1 and "isn't named envfuse" in r.stderr, r)
+    h, path, link = copy("other")
+    r = update(h, link)
+    check("update refuses a renamed program", r.returncode == 1 and "isn't named envfuse" in r.stderr and holds(path, old), r)
     good, ASSETS["checksums.txt"] = ASSETS["checksums.txt"], b"0" * 64 + ASSETS["checksums.txt"][64:]
-    h, path = copy()
-    r = update(h)
-    check("update stops on a bad checksum", r.returncode == 1 and "checksum mismatch" in r.stderr and ask(path) == f"envfuse {version}", r)
+    h, path, link = copy()
+    r = update(h, link)
+    check("update stops on a bad checksum", r.returncode == 1 and "checksum mismatch" in r.stderr and holds(path, old), r)
     ASSETS["checksums.txt"] = good
+
+
+def batch_files():
+    """npm and friends are batch files on Windows. Arguments have to get through cmd.exe unchanged."""
+    print("batch files")
+    h = Home(files={"bin/args.py": "import sys, json, os\nprint(json.dumps(sys.argv[1:] + [os.environ['WHO']]))\nsys.exit(5)\n", "bin/tool.cmd": f'@"{sys.executable}" "%~dp0args.py" %*\n'})
+    env = {**ENV, "PATH": os.path.join(h.dir, "bin") + os.pathsep + os.environ["PATH"]}
+    words = ["run", "a b", "", "a & echo b", "%PATH%", "%", 'say "hi"', "C:\\end\\", "^|<>!", "é"]
+    r = run(h, ["--", "tool", *words], env)
+    check("arguments, variables and the exit code get through", r.returncode == 5 and json.loads(r.stdout or "[]") == [*words, "ENV"], r)
+    r = run(h, ["--", "tool", "a\nb"], env)
+    check("a line break is refused", r.returncode == 126 and r.stdout == "", r)
 
 
 credentials()
 cli()
 updates()
+if WINDOWS:
+    batch_files()
 print(f"{failed} failed" if failed else "all passed")
 sys.exit(bool(failed))

@@ -95,7 +95,7 @@ pub fn load(a: Args) -> Vec<(str, str)> needs { Host } fails { Error } {
     } catch { Error { msg } => fail err("$path: $msg") }
 }
 
-priv fn run() -> u8 needs { Host, std.sys.ProcSys } fails { Error } {
+priv fn run() -> u8 needs { Host, std.sys.ProcSys, std.sys.Signals } fails { Error } {
     let a = parse_args(std.os.args())?
     if !a.update { suggest_update() }
     if a.help { std.sys.Stdio.write_out("$USAGE\n") ?? (); return 0 }
@@ -109,14 +109,7 @@ priv fn run() -> u8 needs { Host, std.sys.ProcSys } fails { Error } {
     for v in added {
         env = env.set(v.0, v.1) ?? fail err("the value of ${v.0} can't be an environment variable")
     }
-    let name = a.command[0].clone()
-    let program = std.sys.which(name, .BinaryOnly) ?? {
-        std.sys.Stdio.eprintln("envfuse: command not found: $name")
-        return 127
-    }
-    std.sys.exec_replace(program, a.command, env) ?? ()
-    std.sys.Stdio.eprintln("envfuse: cannot run $program")
-    126
+    run_program(a.command, env)
 }
 
 pub fn main() -> u8 {
