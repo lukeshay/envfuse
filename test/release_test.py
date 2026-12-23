@@ -75,6 +75,12 @@ class Release(unittest.TestCase):
         self.assertIn("not newer", self.bump("0.4.0", "fix: a", version="0.4.0"))
         self.assertIn("not a version", self.run_script("plan", "--version", "1.0; rm").stderr)
 
+    def test_check_title(self):
+        for title in ["feat: a", "fix(cli): b", "refactor!: c", "chore(release)!: d"]:
+            self.assertEqual(self.run_script("check-title", "--", title).returncode, 0, title)
+        for title in ["Add a thing", "feat:a", "feat:", "Feat: a", "feature: a", "feat(): a", "feat : a", "", "-h"]:
+            self.assertEqual(self.run_script("check-title", "--", title).returncode, 1, title)
+
     def test_apply(self):
         self.commit("start")
         self.git("tag", "v0.1.0")

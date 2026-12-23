@@ -3,6 +3,7 @@
 
     release.py plan [--version X.Y.Z]            print the next version
     release.py apply X.Y.Z [--notes FILE]        set the version, update CHANGELOG.md, write the notes
+    release.py check-title TITLE                 fail unless TITLE is a conventional commit
 
 `feat` is a minor bump and a breaking change a major one (a minor one before 1.0). Everything else is
 a patch, including commits that don't follow the format.
@@ -15,6 +16,7 @@ SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 SUBJECT = re.compile(r"(?P<type>[A-Za-z]+)(?:\((?P<scope>[^()]+)\))?(?P<bang>!)?: +(?P<text>\S.*)$")
 BREAKING = re.compile(r"^BREAKING[ -]CHANGE: +(.+)", re.M)
 SECTIONS = {"feat": "Features", "fix": "Fixes", "perf": "Performance", "revert": "Reverts", "docs": "Documentation"}
+TYPES = ["feat", "fix", "perf", "revert", "docs", "style", "refactor", "test", "build", "ci", "chore"]
 VERSIONED = {"package.blood": re.compile(r'^(    version: ")[^"]+(")', re.M), "src/main.blood": re.compile(r'^(const VERSION: str = ")[^"]+(")', re.M)}
 
 
@@ -101,6 +103,12 @@ def apply(version, notes):
         pathlib.Path(notes).write_text(body + compare)
 
 
+def check_title(title):
+    m = SUBJECT.match(title)
+    if not m or m["type"] not in TYPES:
+        sys.exit(f"{title!r} is not a conventional commit.\nUse `type: text` or `type(scope): text`, with `!` before the colon for a breaking change.\nTypes: {', '.join(TYPES)}")
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -109,8 +117,12 @@ if __name__ == "__main__":
     b = sub.add_parser("apply")
     b.add_argument("version")
     b.add_argument("--notes")
+    c = sub.add_parser("check-title")
+    c.add_argument("title")
     args = p.parse_args()
     if args.cmd == "plan":
         print(plan(args.version))
+    elif args.cmd == "check-title":
+        check_title(args.title)
     else:
         apply(args.version, args.notes)
