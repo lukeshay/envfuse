@@ -3,19 +3,19 @@ namespace envfuse
 
 const USAGE: str = """
 Usage: envfuse [options] -- <command> [args...]
-       envfuse schema | version
+       envfuse schema | version | help
 
 Loads the variables in envfuse.json, then runs the command with them.
 
 Commands:
   schema                 Print the JSON Schema for envfuse.json
   version                Print the version
+  help                   Show this help
 
 Options:
   -c, --config <path>    Config file (default: envfuse.json here or in a parent folder)
       --var <name=value> Set a var declared in the config; repeatable
       --profile <name>   AWS profile
-  -h, --help             Show this help
 """
 
 pub struct Args {
@@ -36,7 +36,7 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
         i += 1
         if word == "--" { break }
         if word == "schema" { out.schema = true; continue }
-        if word == "-h" || word == "--help" { out.help = true; continue }
+        if word == "help" || word == "-h" || word == "--help" { out.help = true; continue }
         if word == "version" || word == "--version" { out.version = true; continue }
         if !word.starts_with("-") { fail err("unknown command \"$word\"; to run a program, put -- before it") }
         let flag = word.clone()
