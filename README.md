@@ -103,7 +103,6 @@ Needs Blood 0.0.19 and Clang 16+.
 blood test
 blood build envfuse.main -o ./envfuse
 pip install -r test/requirements.txt && python3 test/e2e.py
-python3 test/release_test.py
 ```
 
 `test/e2e.py` runs each credential setup through botocore and this tool against a fake AWS, and checks that both pick the same credentials.
