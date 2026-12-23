@@ -9,7 +9,8 @@ pub struct Var {
     pub text: str
 }
 
-/// Checks `raw` against `kind`. Booleans normalize to `true` or `false`.
+/// Checks `raw` against `kind`. A boolean is `false` for `false`, `0`, `no`, `off` or nothing, in any
+/// case, and `true` for everything else.
 pub fn Var.parse(name: str, kind: VarType, raw: str) -> Var fails { Error } {
     match kind {
         .String => Var { kind, text: raw.clone() },
@@ -18,10 +19,9 @@ pub fn Var.parse(name: str, kind: VarType, raw: str) -> Var fails { Error } {
             Var { kind, text: raw.clone() }
         },
         .Boolean => {
-            let low = std.text.ascii_lower_str(raw)
-            if low == "true" || low == "1" { return Var { kind, text: "true" } }
-            if low == "false" || low == "0" { return Var { kind, text: "false" } }
-            fail err("var \"$name\" must be true or false")
+            let low = std.text.ascii_lower_str(raw.trim())
+            let off = low.is_empty() || low == "false" || low == "0" || low == "no" || low == "off"
+            Var { kind, text: if off { "false" } else { "true" } }
         },
     }
 }

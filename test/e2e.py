@@ -374,8 +374,10 @@ def cli():
     check("unset var is named", r.returncode == 1 and 'unknown var "stage"' in r.stderr, r)
     r = go(CONFIG, ["--var", "stag=dev", *show])
     check("undeclared --var fails", r.returncode == 1 and "--var stag" in r.stderr, r)
-    r = go(CONFIG, ["--var", "stage=dev", "--var", "ci=maybe", *show])
-    check("bad boolean fails", r.returncode == 1 and '"ci" must be true or false' in r.stderr, r)
+    r = go(CONFIG, ["--var", "stage=dev", *show], env={"CI": "woodpecker"})
+    check("any other value is true", r.returncode == 1 and "MAYBE" in r.stderr, r)
+    r = go(CONFIG, ["--var", "stage=dev", *show], env={"CI": "no"})
+    check("no is false", r.returncode == 0 and "|unset|" in r.stdout, r)
     many = {"env": {f"P{i}": f"ssm:///app/dev/P{i}" for i in range(25)}}
     log.clear()
     r = go(many, ["--", "sh", "-c", "env | grep -c ^P[0-9]"])

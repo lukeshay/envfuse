@@ -29,8 +29,8 @@ test "render_bool negates and needs a boolean" {
 }
 
 test "var types are checked" {
-    assert Var.parse("b", .Boolean, "FALSE")?.text == "false"
-    assert (try Var.parse("b", .Boolean, "yes")).is_err()
+    for off in ["", "FALSE", "0", "no", "Off"] { assert Var.parse("b", .Boolean, off)?.text == "false" }
+    for on in ["true", "1", "yes", "on", "woodpecker"] { assert Var.parse("b", .Boolean, on)?.text == "true" }
     assert (try Var.parse("n", .Number, "0x10")).is_err()
 }
 

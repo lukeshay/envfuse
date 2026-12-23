@@ -29,7 +29,7 @@ secret-manager --var stage=dev -- sst dev
 }
 ```
 
-**`vars`**: `--var name=value` wins, then the first `from` source with a value. Types are `string` (the default), `number` and `boolean` (`true`, `false`, `1`, `0`). `file` paths are relative to the config file. Empty variables and files count as unset.
+**`vars`**: `--var name=value` wins, then the first `from` source with a value. Types are `string` (the default), `number` and `boolean` (`false`, `0`, `no` and `off` are false, anything else is true). `file` paths are relative to the config file. Empty variables and files count as unset.
 
 **`env`**: a source URI, or an object:
 
