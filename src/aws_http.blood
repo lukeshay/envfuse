@@ -1,5 +1,5 @@
 /// Endpoints and requests for the AWS APIs this CLI calls.
-namespace sm
+namespace envfuse
 
 /// Everything the AWS code touches outside the process.
 pub bundle Host = { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Tty }

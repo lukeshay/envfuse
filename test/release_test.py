@@ -9,7 +9,7 @@ class Release(unittest.TestCase):
     def setUp(self):
         self.dir = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir)
-        for name in ["scripts/release.py", "package.blood", "src/main.blood"]:
+        for name in ["scripts/release.py", "package.blood", "src/version.blood"]:
             (self.dir / name).parent.mkdir(exist_ok=True)
             shutil.copy(ROOT / name, self.dir / name)
         self.git("init", "-q")
@@ -75,6 +75,11 @@ class Release(unittest.TestCase):
         self.assertIn("not newer", self.bump("0.4.0", "fix: a", version="0.4.0"))
         self.assertIn("not a version", self.run_script("plan", "--version", "1.0; rm").stderr)
 
+    def test_stamp(self):
+        self.assertEqual(self.run_script("stamp", "1.2.3").returncode, 0)
+        self.assertIn('VERSION: str = "1.2.3"\n', (self.dir / "src/version.blood").read_text())
+        self.assertEqual(self.run_script("stamp", '1"').returncode, 1)
+
     def test_check_title(self):
         for title in ["feat: a", "fix(cli): b", "refactor!: c", "chore(release)!: d"]:
             self.assertEqual(self.run_script("check-title", "--", title).returncode, 0, title)
@@ -89,7 +94,7 @@ class Release(unittest.TestCase):
             r = self.run_script("apply", version, "--notes", "notes.md")
             self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('    version: "0.3.0"\n', (self.dir / "package.blood").read_text())
-        self.assertIn('const VERSION: str = "0.3.0"\n', (self.dir / "src/main.blood").read_text())
+        self.assertIn('VERSION: str = "dev"\n', (self.dir / "src/version.blood").read_text())
         notes = (self.dir / "notes.md").read_text()
         for part in ["### Breaking changes\n\n- new flags", "### Features\n\n- **cli:** new flags ([", "### Fixes\n\n- a bug", "### Other changes\n\n- Tidy up", "compare/v0.1.0...v0.3.0"]:
             self.assertIn(part, notes)

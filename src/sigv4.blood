@@ -1,5 +1,5 @@
 /// AWS Signature Version 4 for the only shape this CLI signs: a POST to `/` with no query.
-namespace sm
+namespace envfuse
 
 pub struct Creds {
     pub access_key: str

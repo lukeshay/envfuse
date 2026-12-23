@@ -33,7 +33,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
@@ -46,20 +45,19 @@ jobs:
           sh "$RUNNER_TEMP/blood.sh" --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - if: inputs.version
-        run: scripts/release.py apply "$VERSION"
+        run: scripts/release.py stamp "$VERSION"
       - run: blood test
-      - run: blood build sm.main --target ${{ matrix.target }} -o ./secret-manager
+      - run: blood build envfuse.main --target ${{ matrix.target }} -o ./envfuse
       - name: Test the binary
         run: |
-          got=$(./secret-manager --version)
-          test -z "$VERSION" || test "$got" = "secret-manager $VERSION"
+          test "$(./envfuse version)" = "envfuse ${VERSION:-dev}"
           pip install -q -r test/requirements.txt
-          python3 test/e2e.py ./secret-manager
+          python3 test/e2e.py ./envfuse
       - if: inputs.version
-        run: tar -czf secret-manager-${{ matrix.name }}.tar.gz secret-manager LICENSE README.md
+        run: tar -czf envfuse-${{ matrix.name }}.tar.gz envfuse LICENSE README.md
       - if: inputs.version
         uses: actions/upload-artifact@v7
         with:
-          name: secret-manager-${{ matrix.name }}
-          path: secret-manager-${{ matrix.name }}.tar.gz
+          name: envfuse-${{ matrix.name }}
+          path: envfuse-${{ matrix.name }}.tar.gz
           if-no-files-found: error

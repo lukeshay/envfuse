@@ -1,5 +1,5 @@
 /// The JSON token caches `aws sso login` and `aws login` share with every AWS tool.
-namespace sm
+namespace envfuse
 
 pub fn read_json(path: str) -> Option<std.json.Value> needs { std.sys.Fs } fails { Error } {
     let text = try { std.sys.Fs.read_text(path)? } catch {

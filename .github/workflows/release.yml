@@ -55,19 +55,21 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
-          pattern: secret-manager-*
+          pattern: envfuse-*
           merge-multiple: true
       - name: Commit the version and changelog
         run: |
           scripts/release.py apply "$VERSION" --notes "$RUNNER_TEMP/notes.md"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add CHANGELOG.md package.blood src/main.blood
+          git add CHANGELOG.md package.blood
           git commit -m "chore(release): $TAG"
           git tag "$TAG"
       - name: Draft the release
         run: |
           cp install.sh dist/
+          tar -xzf dist/envfuse-linux-x64.tar.gz -C "$RUNNER_TEMP" envfuse
+          "$RUNNER_TEMP/envfuse" schema > dist/envfuse.schema.json
           (cd dist && sha256sum -- * > ../checksums.txt && mv ../checksums.txt .)
           gh release create "$TAG" --draft --target "$BRANCH" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" dist/*
       # Refused as a whole if the branch moved during the build.

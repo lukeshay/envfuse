@@ -1,4 +1,4 @@
-namespace sm
+namespace envfuse
 
 /// A failure to show the user. Never put a secret in `msg`.
 @derive(Eq, Show)

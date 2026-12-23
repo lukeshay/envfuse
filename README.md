@@ -1,9 +1,9 @@
-# secret-manager
+# envfuse
 
-Loads secrets into environment variables, then runs a command with them. Written in [Blood](https://blood-lang.org), with no AWS CLI or SDK.
+Fuses secrets into the environment: loads them as variables, then runs a command with them. Written in [Blood](https://blood-lang.org), with no AWS CLI or SDK.
 
 ```sh
-secret-manager --var stage=dev -- sst dev
+envfuse --var env=dev -- npm start
 ```
 
 > [!WARNING]
@@ -14,7 +14,7 @@ secret-manager --var stage=dev -- sst dev
 Linux (x64, arm64) and macOS (Apple silicon):
 
 ```sh
-curl -fsSL https://github.com/lukeshay/secret-manager/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/lukeshay/envfuse/releases/latest/download/install.sh | sh
 ```
 
 It installs to `~/.local/bin`. Add `-s -- --version 0.1.0 --dir /usr/local/bin` after `sh` to change the version or folder.
@@ -22,8 +22,8 @@ It installs to `~/.local/bin`. Add `-s -- --version 0.1.0 --dir /usr/local/bin` 
 In GitHub Actions:
 
 ```yaml
-- uses: lukeshay/secret-manager@v0.1.0
-- run: secret-manager --var stage=dev -- pnpm deploy
+- uses: lukeshay/envfuse@v0.1.0
+- run: envfuse --var env=dev -- npm run deploy
 ```
 
 The action installs the version it's pinned to; `with: version:` picks another, or `latest`.
@@ -32,20 +32,20 @@ While this repo is private, `curl` can't reach the script without a token. From 
 
 ## Config
 
-`secret-manager.json` is found in the current folder or a parent; `--config` picks another. See [`examples/donations.json`](examples/donations.json).
+`envfuse.json` is found in the current folder or a parent; `--config` picks another. [`examples/envfuse.json`](examples/envfuse.json) shows every feature.
 
 ```json
 {
   "vars": {
-    "stage": { "type": "string", "from": [{ "env": "SST_STAGE" }, { "file": ".sst/stage" }] },
+    "env": { "type": "string", "from": [{ "env": "ENVIRONMENT" }, { "file": ".environment" }] },
     "ci": { "type": "boolean", "from": [{ "env": "CI" }, { "value": false }] },
     "logLevel": { "from": [{ "value": "info" }] }
   },
   "defaults": { "ssm": { "region": "us-west-2" } },
   "env": {
-    "STRIPE_API_KEY": "ssm:///app/{stage}/STRIPE_API_KEY",
-    "GITHUB_TOKEN": { "from": "ssm:///app/{stage}/GITHUB_TOKEN", "optional": "{!ci}" },
-    "LOG_LEVEL": { "from": "ssm:///app/{stage}/LOG_LEVEL", "default": "{logLevel}" }
+    "STRIPE_API_KEY": "ssm:///app/{env}/STRIPE_API_KEY",
+    "GITHUB_TOKEN": { "from": "ssm:///app/{env}/GITHUB_TOKEN", "optional": "{!ci}" },
+    "LOG_LEVEL": { "from": "ssm:///app/{env}/LOG_LEVEL", "default": "{logLevel}" }
   }
 }
 ```
@@ -61,6 +61,16 @@ While this repo is private, `curl` can't reach the script without a token. From 
 | `default` | Used when the parameter is missing. Without `from`, it's simply the value |
 
 Use `{{` and `}}` for literal braces. A variable that's already set and not empty is never overwritten or fetched.
+
+### Editor support
+
+`envfuse schema` prints the config's JSON Schema, which is also attached to each release. Point to it for completion and checks in your editor:
+
+```json
+{
+  "$schema": "https://github.com/lukeshay/envfuse/releases/latest/download/envfuse.schema.json"
+}
+```
 
 ## AWS
 
@@ -91,14 +101,16 @@ Needs Blood 0.0.19 and Clang 16+.
 
 ```sh
 blood test
-blood build sm.main -o ./secret-manager
+blood build envfuse.main -o ./envfuse
 pip install -r test/requirements.txt && python3 test/e2e.py
 python3 test/release_test.py
 ```
 
 `test/e2e.py` runs each credential setup through botocore and this tool against a fake AWS, and checks that both pick the same credentials.
 
-To add a source, add its scheme to `parse_ref` and an arm to `fetch` in `src/source.blood`.
+Local builds report their version as `dev`; the release workflow stamps the real one in `src/version.blood` just before compiling.
+
+To add a source, add its scheme to `parse_ref` and an arm to `fetch` in `src/source.blood`, and update `src/schema.blood`.
 
 ## Release
 

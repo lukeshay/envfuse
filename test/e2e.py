@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """End-to-end tests against a fake AWS.
 
-Every credential scenario runs through both botocore and secret-manager, and both must pick the same
+Every credential scenario runs through both botocore and envfuse, and both must pick the same
 access key. The fake checks each SigV4 signature with botocore's signer and each DPoP proof.
 
     pip install -r test/requirements.txt
-    blood build sm.main -o ./secret-manager && python3 test/e2e.py
+    blood build envfuse.main -o ./envfuse && python3 test/e2e.py
 """
 import base64, datetime, hashlib, json, os, re, shutil, stat, subprocess, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,10 +17,12 @@ from botocore.credentials import Credentials
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+from jsonschema import Draft7Validator
 
-BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "secret-manager")
+BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "envfuse")
 KEY = ec.generate_private_key(ec.SECP256R1())
 PARAMS = {f"/app/dev/P{i}": f"value-{i}" for i in range(25)}
+PARAMS |= {"/app/dev/DATABASE_URL": "db", "shared-api-key": "shared", "/app/dev/SIGNING_KEY": "sign", "/app/dev/DEBUG_TOKEN": "dbg"}
 PARAMS["/app/dev/TRICKY"] = "line1\nline2\t\"q\" $HOME é = {x}"
 log, problems, flaky = [], [], {}
 
@@ -113,17 +115,20 @@ class Fake(BaseHTTPRequestHandler):
                 return self.reply(400, {"__type": "ThrottlingException", "message": "Rate exceeded"})
             if key == "DENIED":
                 return self.reply(400, {"__type": "AccessDeniedException", "Message": "User is not authorized"})
-            found = []
+            found, known = [], set()
             for n in asked["Names"]:
                 if n == "/who":
                     found.append({"Name": n, "Value": key, "Version": 1})
+                elif n.startswith("arn:"):
+                    found.append({"Name": n.split(":parameter")[1], "ARN": n, "Value": "by-arn"})
+                    known.add(n)
                 elif n.split(":")[0] in PARAMS:
                     base, _, sel = n.partition(":")
                     p = {"Name": base, "Value": PARAMS[base]}
                     if sel:
                         p["Selector"] = ":" + sel
                     found.append(p)
-            got = {p["Name"] + p.get("Selector", "") for p in found}
+            got = known | {p["Name"] + p.get("Selector", "") for p in found}
             return self.reply(200, {"Parameters": found[::-1], "InvalidParameters": [n for n in asked["Names"] if n not in got]})
         if self.path == "/token":
             q = json.loads(body)
@@ -191,7 +196,7 @@ class Home:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as f:
                 f.write(text.replace("$HOME", self.dir).replace("$URL", URL))
-        with open(os.path.join(self.dir, "secret-manager.json"), "w") as f:
+        with open(os.path.join(self.dir, "envfuse.json"), "w") as f:
             json.dump({"env": {"WHO": "ssm:///who"}}, f)
 
     def env(self, extra):
@@ -220,7 +225,7 @@ def check(name, ok, detail=""):
 
 
 def same(name, want, make, env=None, profile=""):
-    """botocore and secret-manager must both end up with `want`."""
+    """botocore and envfuse must both end up with `want`."""
     a, b = make(), make()
     boto = subprocess.run([sys.executable, "-c", BOTO, profile], env=a.env(env or {}), capture_output=True, text=True, timeout=60)
     problems.clear()
@@ -335,16 +340,16 @@ def credentials():
 
 CONFIG = {
     "vars": {
-        "stage": {"type": "string", "from": [{"env": "SST_STAGE"}, {"file": ".sst/stage"}, {"env": "USER"}]},
+        "env": {"type": "string", "from": [{"env": "ENVIRONMENT"}, {"file": ".environment"}, {"env": "USER"}]},
         "ci": {"type": "boolean", "from": [{"env": "CI"}, {"value": False}]},
         "logLevel": {"type": "string", "from": [{"env": "LOG"}, {"value": "info"}]},
         "port": {"type": "number", "from": [{"value": 8080}]},
     },
     "defaults": {"ssm": {"region": "us-east-1"}},
     "env": {
-        "P1": "ssm:///app/{stage}/P1",
-        "MAYBE": {"from": "ssm:///app/{stage}/NOPE", "optional": "{!ci}"},
-        "LOG_LEVEL": {"from": "ssm:///app/{stage}/LOG", "default": "{logLevel}"},
+        "P1": "ssm:///app/{env}/P1",
+        "MAYBE": {"from": "ssm:///app/{env}/NOPE", "optional": "{!ci}"},
+        "LOG_LEVEL": {"from": "ssm:///app/{env}/LOG", "default": "{logLevel}"},
         "PORT": {"default": "{port}"},
     },
 }
@@ -355,28 +360,28 @@ def cli():
 
     def go(conf, args, env=None, files=None, **kw):
         h = Home(files=files)
-        with open(os.path.join(h.dir, "secret-manager.json"), "w") as f:
+        with open(os.path.join(h.dir, "envfuse.json"), "w") as f:
             f.write(conf if isinstance(conf, str) else json.dumps(conf))
         return run(h, args, {**ENV, **(env or {})}, **kw)
 
     show = ["--", "sh", "-c", 'echo "$P1|${MAYBE-unset}|$LOG_LEVEL|$PORT"']
-    r = go(CONFIG, ["--var", "stage=dev", *show])
+    r = go(CONFIG, ["--var", "env=dev", *show])
     check("--var, optional and default", r.stdout == "value-1|unset|info|8080\n", r)
-    r = go(CONFIG, show, files={".sst/stage": "dev\n"}, env={"USER": "me"})
+    r = go(CONFIG, show, files={".environment": "dev\n"}, env={"USER": "me"})
     check("var from file beats later sources", r.stdout.startswith("value-1|"), r)
-    r = go(CONFIG, show, files={".sst/stage": "other\n"}, env={"SST_STAGE": "dev"})
+    r = go(CONFIG, show, files={".environment": "other\n"}, env={"ENVIRONMENT": "dev"})
     check("var from env beats file", r.stdout.startswith("value-1|"), r)
-    r = go(CONFIG, ["--var", "stage=dev", *show], env={"CI": "true"})
+    r = go(CONFIG, ["--var", "env=dev", *show], env={"CI": "true"})
     check("missing required parameter fails in CI", r.returncode == 1 and r.stdout == "" and "MAYBE (ssm:///app/dev/NOPE)" in r.stderr, r)
-    r = go(CONFIG, ["--var", "stage=dev", *show], env={"P1": "mine", "LOG_LEVEL": "debug"})
+    r = go(CONFIG, ["--var", "env=dev", *show], env={"P1": "mine", "LOG_LEVEL": "debug"})
     check("existing variables win", r.stdout == "mine|unset|debug|8080\n", r)
     r = go(CONFIG, show)
-    check("unset var is named", r.returncode == 1 and 'unknown var "stage"' in r.stderr, r)
-    r = go(CONFIG, ["--var", "stag=dev", *show])
-    check("undeclared --var fails", r.returncode == 1 and "--var stag" in r.stderr, r)
-    r = go(CONFIG, ["--var", "stage=dev", *show], env={"CI": "woodpecker"})
+    check("unset var is named", r.returncode == 1 and 'unknown var "env"' in r.stderr, r)
+    r = go(CONFIG, ["--var", "evn=dev", *show])
+    check("undeclared --var fails", r.returncode == 1 and "--var evn" in r.stderr, r)
+    r = go(CONFIG, ["--var", "env=dev", *show], env={"CI": "woodpecker"})
     check("any other value is true", r.returncode == 1 and "MAYBE" in r.stderr, r)
-    r = go(CONFIG, ["--var", "stage=dev", *show], env={"CI": "no"})
+    r = go(CONFIG, ["--var", "env=dev", *show], env={"CI": "no"})
     check("no is false", r.returncode == 0 and "|unset|" in r.stdout, r)
     many = {"env": {f"P{i}": f"ssm:///app/dev/P{i}" for i in range(25)}}
     log.clear()
@@ -392,14 +397,14 @@ def cli():
     log.clear()
     r = go({"env": {"A": {"default": "x{{y}}"}}}, ["--", "printenv", "A"])
     check("no AWS call without parameters", r.stdout == "x{y}\n" and log == [], r)
-    r = go(CONFIG, ["--var", "stage=dev", "--", "sh", "-c", "cat; exit 7"], input="hi")
+    r = go(CONFIG, ["--var", "env=dev", "--", "sh", "-c", "cat; exit 7"], input="hi")
     check("stdin and exit status pass through", (r.returncode, r.stdout) == (7, "hi"), r)
-    r = go(CONFIG, ["--var=stage=dev", "sh", "-c", 'echo "$@"', "x", "--var", "a b"])
+    r = go(CONFIG, ["--var=env=dev", "--", "sh", "-c", 'echo "$@"', "x", "--var", "a b"])
     check("command arguments are untouched", r.stdout == "--var a b\n", r)
-    r = go(CONFIG, ["--var", "stage=dev", "--", "no-such-command"])
+    r = go(CONFIG, ["--var", "env=dev", "--", "no-such-command"])
     check("command not found is 127", r.returncode == 127, r)
     if sys.platform == "linux":
-        r = go(CONFIG, ["--var", "stage=dev", "--", "sh", "-c", "grep -E 'SigIgn|SigBlk' /proc/self/status; ls /proc/self/fd | wc -l"])
+        r = go(CONFIG, ["--var", "env=dev", "--", "sh", "-c", "grep -E 'SigIgn|SigBlk' /proc/self/status; ls /proc/self/fd | wc -l"])
         check("child gets clean signals and descriptors", r.stdout.split() == ["SigBlk:", "0" * 16, "SigIgn:", "0" * 16, "4"], r)
     for name, bad, why in [
         ("unknown key", {"env": {}, "sources": {}}, 'unknown key "sources"'),
@@ -412,9 +417,46 @@ def cli():
     ]:
         r = go(bad, ["--", "true"])
         check(f"config: {name}", r.returncode == 1 and why in r.stderr, r)
+    schema(go)
     h = Home(files={"sub/deep/x": ""})
     r = subprocess.run([BIN, "--", "printenv", "WHO"], cwd=os.path.join(h.dir, "sub/deep"), env=h.env(ENV), capture_output=True, text=True)
     check("config is found in a parent folder", r.stdout == "ENV\n", r)
+
+
+def schema(go):
+    """The schema and the parser must agree. `None` as the reason means the config is fine."""
+    out = subprocess.run([BIN, "schema"], capture_output=True, text=True)
+    spec = json.loads(out.stdout)
+    Draft7Validator.check_schema(spec)
+    valid = Draft7Validator(spec).is_valid
+    with open(os.path.join(os.path.dirname(__file__), "..", "examples/envfuse.json")) as f:
+        example = json.load(f)
+    entry = lambda e: {"env": {"A": e}}
+    var = lambda v: {"vars": {"a": v}, "env": {}}
+    for name, conf, ok in [
+        ("example", example, True), ("test config", CONFIG, True), ("empty env", {"env": {}}, True),
+        ("$schema key", {"$schema": "x", "env": {}}, True), ("no env", {}, False), ("not an object", [], False),
+        ("unknown key", {"env": {}, "sources": {}}, False), ("env list", {"env": []}, False),
+        ("entry with default only", entry({"default": 1.5}), True), ("empty entry", entry({}), False),
+        ("optional alone", entry({"optional": True}), False), ("entry typo", entry({"default": "", "optonal": True}), False),
+        ("entry number", entry(5), False), ("entry null", entry(None), False), ("default list", entry({"default": []}), False),
+        ("optional number", entry({"default": "", "optional": 1}), False), ("optional text", entry({"default": "", "optional": "yes"}), False),
+        ("unknown source", entry("vault:///a"), False), ("no source", entry("/a/b"), False), ("empty name", entry("ssm://"), False),
+        ("name with =", {"env": {"A=B": {"default": "x"}}}, False), ("empty variable name", {"env": {"": {"default": "x"}}}, False),
+        ("var with nothing", var({}), True), ("var bad type", var({"type": "int"}), False), ("var from object", var({"from": {}}), False),
+        ("var source empty", var({"from": [{}]}), False), ("var source double", var({"from": [{"env": "A", "file": "b"}]}), False),
+        ("var source null", var({"from": [{"value": None}]}), False), ("var source env number", var({"from": [{"env": 1}]}), False),
+        ("defaults unknown", {"defaults": {"s3": {}}, "env": {}}, False), ("region number", {"defaults": {"ssm": {"region": 1}}, "env": {}}, False),
+    ]:
+        r = go(conf, ["--var", "env=dev", "--", "true"] if "{env}" in json.dumps(conf) else ["--", "true"])
+        if conf is example:
+            r = go(conf, ["--", "env"])
+            got = dict(l.split("=", 1) for l in r.stdout.splitlines() if l.split("=")[0] in example["env"])
+            check("example sets what it should", got == {
+                "DATABASE_URL": "db", "SHARED_API_KEY": "shared", "PINNED_KEY": "sign", "PARTNER_TOKEN": "by-arn", "DEBUG_TOKEN": "dbg",
+                "LOG_LEVEL": "info", "CACHE_PREFIX": "app-dev", "MAX_CONNECTIONS": "10", "APP_ENV": "dev", "PORT": "3000",
+                "TELEMETRY": "false", "LOG_FORMAT": '{"env":"dev"}'}, r)
+        check(f"schema agrees: {name}", valid(conf) == ok == (r.returncode == 0), f"want {ok}, schema {valid(conf)}, cli {r}")
 
 
 credentials()

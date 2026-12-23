@@ -1,5 +1,5 @@
 /// `aws login` (console sign-in) credentials, refreshed with a DPoP-bound token.
-namespace sm
+namespace envfuse
 
 priv const LOGIN_REFRESH_WINDOW: i64 = 300
 

@@ -12,7 +12,7 @@
 /// 10. Boto2 config
 /// 11. container (ECS, EKS Pod Identity)
 /// 12. EC2 instance metadata
-namespace sm
+namespace envfuse
 
 pub struct Aws {
     pub profiles: Profiles
@@ -121,7 +121,7 @@ priv fn web_setting(own: Map<str, str>, use_env: bool, key: str, variable: str) 
     own.get_cloned(key)
 }
 
-priv fn session_name() -> str needs { std.sys.Clock } { "secret-manager-${std.sys.Clock.wall().ns / 1_000_000_000}" }
+priv fn session_name() -> str needs { std.sys.Clock } { "envfuse-${std.sys.Clock.wall().ns / 1_000_000_000}" }
 
 priv fn role_profile(a: Aws, profile: str) -> bool {
     let own = a.profiles.merged.get_cloned(profile) ?? return false

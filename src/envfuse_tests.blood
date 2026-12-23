@@ -1,4 +1,4 @@
-namespace sm
+namespace envfuse
 
 priv fn vars_of(pairs: Vec<(str, VarType, str)>) -> Map<str, Var> fails { Error } {
     let out: Map<str, Var> = Map.new()
@@ -7,15 +7,15 @@ priv fn vars_of(pairs: Vec<(str, VarType, str)>) -> Map<str, Var> fails { Error 
 }
 
 test "render fills vars and unescapes braces" {
-    let v = vars_of([("stage", .String, "dev"), ("n", .Number, "1.50")])?
-    assert render("/a/{stage}/{n}", v)? == "/a/dev/1.50"
-    assert render("{{\"a\":\"{stage}\"}}", v)? == "{\"a\":\"dev\"}"
+    let v = vars_of([("env", .String, "dev"), ("n", .Number, "1.50")])?
+    assert render("/a/{env}/{n}", v)? == "/a/dev/1.50"
+    assert render("{{\"a\":\"{env}\"}}", v)? == "{\"a\":\"dev\"}"
     assert render("héllo", v)? == "héllo"
 }
 
 test "render refuses unknown and unbalanced" {
-    let v = vars_of([("stage", .String, "dev")])?
-    for bad in ["{nope}", "{stage", "stage}", "{}"] {
+    let v = vars_of([("env", .String, "dev")])?
+    for bad in ["{nope}", "{env", "env}", "{}"] {
         assert (try render(bad, v)).is_err()
     }
 }
@@ -77,9 +77,14 @@ test "xml_text unescapes once" {
 }
 
 test "arguments stop at the command" {
-    let a = parse_args(["--var", "stage=a=b", "--profile=p", "sst", "--var", "x"])?
-    assert a.vars.get_cloned("stage") == .Some("a=b")
+    let a = parse_args(["--var", "env=a=b", "--profile=p", "--", "npm", "--var", "x"])?
+    assert a.vars.get_cloned("env") == .Some("a=b")
     assert a.profile == .Some("p")
-    assert a.command == ["sst", "--var", "x"]
-    assert (try parse_args(["--stage", "dev"])).is_err()
+    assert a.command == ["npm", "--var", "x"]
+    assert (try parse_args(["--env", "dev"])).is_err()
+    assert (try parse_args(["npm", "start"])).is_err()
+    assert parse_args(["schema"])?.schema
+    assert parse_args(["version"])?.version && parse_args(["--version"])?.version
+    let named = parse_args(["--", "schema"])?
+    assert !named.schema && named.command == ["schema"]
 }

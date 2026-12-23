@@ -1,0 +1,4 @@
+namespace envfuse
+
+/// Release builds replace this with `scripts/release.py stamp`, which is never committed.
+pub const VERSION: str = "dev"

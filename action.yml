@@ -1,11 +1,11 @@
-name: Setup secret-manager
-description: Install the secret-manager CLI and add it to PATH
+name: Setup envfuse
+description: Install the envfuse CLI and add it to PATH
 inputs:
   version:
     description: Version to install. Defaults to the version this action is pinned to.
     default: ""
   token:
-    description: Token that can read lukeshay/secret-manager. Only needed while that repo is private.
+    description: Token that can read lukeshay/envfuse. Only needed while that repo is private.
     default: ""
 outputs:
   version:
@@ -25,7 +25,7 @@ runs:
         version=$INPUT_VERSION
         if [ -z "$version" ]; then version=$(sed -n 's/^    version: "\(.*\)"$/\1/p' "$ACTION_PATH/package.blood"); fi
         [ "$version" != latest ] || version=
-        dir=$RUNNER_TEMP/secret-manager/bin
-        GITHUB_TOKEN=$INPUT_TOKEN SECRET_MANAGER_VERSION=$version SECRET_MANAGER_DIR=$dir sh "$ACTION_PATH/install.sh"
+        dir=$RUNNER_TEMP/envfuse/bin
+        GITHUB_TOKEN=$INPUT_TOKEN ENVFUSE_VERSION=$version ENVFUSE_DIR=$dir sh "$ACTION_PATH/install.sh"
         echo "$dir" >> "$GITHUB_PATH"
-        echo "version=$("$dir/secret-manager" --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+        echo "version=$("$dir/envfuse" version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"

@@ -1,7 +1,7 @@
 /// AWS config and credentials files, read the way botocore's `RawConfigParser` reads them: `=` or
 /// `:` separates, keys are case-insensitive, `#` and `;` start whole-line comments, and an indented
 /// line continues the option above it.
-namespace sm
+namespace envfuse
 
 pub fn parse_ini(text: str) -> Map<str, Map<str, str>> fails { Error } {
     let out: Map<str, Map<str, str>> = Map.new()

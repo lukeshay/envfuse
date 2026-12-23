@@ -1,5 +1,5 @@
 /// STS `AssumeRole` and `AssumeRoleWithWebIdentity`.
-namespace sm
+namespace envfuse
 
 priv const FORM: str = "application/x-www-form-urlencoded; charset=utf-8"
 

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://github.com/lukeshay/envfuse/releases/latest/download/envfuse.schema.json",
+  "vars": {
+    "env": {
+      "type": "string",
+      "from": [{ "env": "ENVIRONMENT" }, { "file": ".environment" }, { "value": "dev" }]
+    },
+    "ci": {
+      "type": "boolean",
+      "from": [{ "env": "CI" }, { "value": false }]
+    },
+    "debug": {
+      "type": "boolean",
+      "from": [{ "env": "DEBUG" }, { "value": false }]
+    },
+    "port": {
+      "type": "number",
+      "from": [{ "env": "APP_PORT" }, { "value": 3000 }]
+    }
+  },
+  "defaults": {
+    "ssm": { "region": "us-east-1" }
+  },
+  "env": {
+    "DATABASE_URL": "ssm:///app/{env}/DATABASE_URL",
+    "SHARED_API_KEY": "ssm://shared-api-key",
+    "PINNED_KEY": "ssm:///app/{env}/SIGNING_KEY:3",
+    "PARTNER_TOKEN": "ssm://arn:aws:ssm:us-east-1:123456789012:parameter/partner/{env}/TOKEN",
+
+    "SENTRY_DSN": { "from": "ssm:///app/{env}/SENTRY_DSN", "optional": true },
+    "GITHUB_TOKEN": { "from": "ssm:///app/{env}/GITHUB_TOKEN", "optional": "{!ci}" },
+    "DEBUG_TOKEN": { "from": "ssm:///app/{env}/DEBUG_TOKEN", "optional": "{debug}" },
+
+    "LOG_LEVEL": { "from": "ssm:///app/{env}/LOG_LEVEL", "default": "info" },
+    "CACHE_PREFIX": { "from": "ssm:///app/{env}/CACHE_PREFIX", "default": "app-{env}" },
+    "MAX_CONNECTIONS": { "from": "ssm:///app/{env}/MAX_CONNECTIONS", "default": 10 },
+
+    "APP_ENV": { "default": "{env}" },
+    "PORT": { "default": "{port}" },
+    "TELEMETRY": { "default": false },
+    "LOG_FORMAT": { "default": "{{\"env\":\"{env}\"}}" }
+  }
+}

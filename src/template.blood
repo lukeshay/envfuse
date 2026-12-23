@@ -1,5 +1,5 @@
 /// `{name}` templates over typed vars. `{{` and `}}` are literal braces.
-namespace sm
+namespace envfuse
 
 @derive(Copy, Eq)
 pub enum VarType { String, Number, Boolean }

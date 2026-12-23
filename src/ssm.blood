@@ -1,5 +1,5 @@
 /// SSM Parameter Store.
-namespace sm
+namespace envfuse
 
 /// `GetParameters` takes at most this many names.
 priv const SSM_BATCH: u64 = 10

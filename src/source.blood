@@ -1,6 +1,6 @@
 /// Turns the config's `env` into variables. To add a source: a scheme in `parse_ref` and an arm in
 /// `fetch`.
-namespace sm
+namespace envfuse
 
 @derive(Copy, Eq)
 pub enum Source { Ssm }

@@ -1,5 +1,5 @@
 /// IAM Identity Center (`aws sso login`) credentials.
-namespace sm
+namespace envfuse
 
 pub struct SsoConfig {
     pub start_url: str

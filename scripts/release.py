@@ -2,7 +2,8 @@
 """Works out the next release from the conventional commits since the last `v*` tag.
 
     release.py plan [--version X.Y.Z]            print the next version
-    release.py apply X.Y.Z [--notes FILE]        set the version, update CHANGELOG.md, write the notes
+    release.py apply X.Y.Z [--notes FILE]        update package.blood and CHANGELOG.md, write the notes
+    release.py stamp X.Y.Z                       put the version in the source, just before a build
     release.py check-title TITLE                 fail unless TITLE is a conventional commit
 
 `feat` is a minor bump and a breaking change a major one (a minor one before 1.0). Everything else is
@@ -11,13 +12,14 @@ a patch, including commits that don't follow the format.
 import argparse, datetime, pathlib, re, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-REPO_URL = "https://github.com/lukeshay/secret-manager"
+REPO_URL = "https://github.com/lukeshay/envfuse"
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 SUBJECT = re.compile(r"(?P<type>[A-Za-z]+)(?:\((?P<scope>[^()]+)\))?(?P<bang>!)?: +(?P<text>\S.*)$")
 BREAKING = re.compile(r"^BREAKING[ -]CHANGE: +(.+)", re.M)
 SECTIONS = {"feat": "Features", "fix": "Fixes", "perf": "Performance", "revert": "Reverts", "docs": "Documentation"}
 TYPES = ["feat", "fix", "perf", "revert", "docs", "style", "refactor", "test", "build", "ci", "chore"]
-VERSIONED = {"package.blood": re.compile(r'^(    version: ")[^"]+(")', re.M), "src/main.blood": re.compile(r'^(const VERSION: str = ")[^"]+(")', re.M)}
+MANIFEST = ("package.blood", re.compile(r'^(    version: ")[^"]+(")', re.M))
+SOURCE = ("src/version.blood", re.compile(r'^(pub const VERSION: str = ")[^"]+(")', re.M))
 
 
 def git(*args):
@@ -48,7 +50,8 @@ def commits(since):
 
 def next_version(since, found):
     if not since:
-        return VERSIONED["package.blood"].search((ROOT / "package.blood").read_text())[0].split('"')[1]
+        name, pattern = MANIFEST
+        return pattern.search((ROOT / name).read_text())[0].split('"')[1]
     major, minor, patch = map(int, since.split("."))
     breaking = any(c["breaking"] for c in found)
     if breaking and major:
@@ -83,17 +86,21 @@ def plan(override):
     return override
 
 
-def apply(version, notes):
+def set_version(target, version):
     if not SEMVER.match(version):
         sys.exit(f"{version!r} is not a version like 1.2.3")
+    name, pattern = target
+    path = ROOT / name
+    text, count = pattern.subn(rf"\g<1>{version}\g<2>", path.read_text())
+    if count != 1:
+        sys.exit(f"{name}: expected one version, found {count}")
+    path.write_text(text)
+
+
+def apply(version, notes):
+    set_version(MANIFEST, version)
     since = last_version()
     body = render(commits(since))
-    for name, pattern in VERSIONED.items():
-        path = ROOT / name
-        text, count = pattern.subn(rf"\g<1>{version}\g<2>", path.read_text())
-        if count != 1:
-            sys.exit(f"{name}: expected one version, found {count}")
-        path.write_text(text)
     log = ROOT / "CHANGELOG.md"
     old = log.read_text().removeprefix("# Changelog\n") if log.exists() else ""
     today = datetime.datetime.now(datetime.timezone.utc).date()
@@ -117,11 +124,14 @@ if __name__ == "__main__":
     b = sub.add_parser("apply")
     b.add_argument("version")
     b.add_argument("--notes")
+    sub.add_parser("stamp").add_argument("version")
     c = sub.add_parser("check-title")
     c.add_argument("title")
     args = p.parse_args()
     if args.cmd == "plan":
         print(plan(args.version))
+    elif args.cmd == "stamp":
+        set_version(SOURCE, args.version)
     elif args.cmd == "check-title":
         check_title(args.title)
     else:

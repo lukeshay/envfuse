@@ -1,5 +1,5 @@
-/// `secret-manager.json`: parsing and validation. Unknown keys are errors, so typos surface.
-namespace sm
+/// `envfuse.json`: parsing and validation. Unknown keys are errors, so typos surface.
+namespace envfuse
 
 pub enum VarSource {
     Env { name: str }

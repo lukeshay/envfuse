@@ -1,5 +1,5 @@
 /// Credentials from the ECS/EKS container endpoint and the EC2 metadata service.
-namespace sm
+namespace envfuse
 
 priv fn json_creds(text: str, via: str) -> Option<Creds> {
     let v = (try std.json.Value.parse(text)).ok() ?? return .None

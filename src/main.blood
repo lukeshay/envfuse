@@ -1,20 +1,21 @@
-/// secret-manager: load secrets into environment variables, then become another command.
-namespace sm
-
-/// Set by `scripts/release.py`, along with `package.blood`.
-const VERSION: str = "0.1.0"
+/// envfuse: load secrets into environment variables, then become another command.
+namespace envfuse
 
 const USAGE: str = """
-Usage: secret-manager [options] -- <command> [args...]
+Usage: envfuse [options] -- <command> [args...]
+       envfuse schema | version
 
-Loads the variables in secret-manager.json, then runs the command with them.
+Loads the variables in envfuse.json, then runs the command with them.
+
+Commands:
+  schema                 Print the JSON Schema for envfuse.json
+  version                Print the version
 
 Options:
-  -c, --config <path>    Config file (default: secret-manager.json here or in a parent folder)
+  -c, --config <path>    Config file (default: envfuse.json here or in a parent folder)
       --var <name=value> Set a var declared in the config; repeatable
       --profile <name>   AWS profile
   -h, --help             Show this help
-      --version          Show the version
 """
 
 pub struct Args {
@@ -24,6 +25,7 @@ pub struct Args {
     pub command: Vec<str>
     pub help: bool = false
     pub version: bool = false
+    pub schema: bool = false
 }
 
 pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
@@ -33,9 +35,10 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
         let word: str = argv[i].clone()
         i += 1
         if word == "--" { break }
-        if !word.starts_with("-") { i -= 1; break }
+        if word == "schema" { out.schema = true; continue }
         if word == "-h" || word == "--help" { out.help = true; continue }
-        if word == "--version" { out.version = true; continue }
+        if word == "version" || word == "--version" { out.version = true; continue }
+        if !word.starts_with("-") { fail err("unknown command \"$word\"; to run a program, put -- before it") }
         let flag = word.clone()
         let value: Option<str> = .None
         if word.starts_with("--") {
@@ -64,7 +67,7 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
     out
 }
 
-priv const CONFIG_NAME: str = "secret-manager.json"
+priv const CONFIG_NAME: str = "envfuse.json"
 
 priv fn find_config() -> str needs { std.sys.Fs } fails { Error } {
     let dir = std.sys.Fs.resolve(".") ?? fail err("cannot read the current folder")
@@ -92,8 +95,10 @@ pub fn load(a: Args) -> Vec<(str, str)> needs { Host } fails { Error } {
 priv fn run() -> u8 needs { Host, std.sys.ProcSys } fails { Error } {
     let a = parse_args(std.os.args())?
     if a.help { std.sys.Stdio.write_out("$USAGE\n") ?? (); return 0 }
-    if a.version { std.sys.Stdio.write_out("secret-manager $VERSION\n") ?? (); return 0 }
-    if a.command.is_empty() { fail err("no command given; see secret-manager --help") }
+    if a.version || a.schema { if !a.command.is_empty() { fail err("only one command at a time") } }
+    if a.version { std.sys.Stdio.write_out("envfuse $VERSION\n") ?? (); return 0 }
+    if a.schema { std.sys.Stdio.write_out("$SCHEMA\n") ?? (); return 0 }
+    if a.command.is_empty() { fail err("no command given; see envfuse --help") }
     let added = load(a)?
     let env = std.sys.Env.snapshot()
     for v in added {
@@ -101,16 +106,16 @@ priv fn run() -> u8 needs { Host, std.sys.ProcSys } fails { Error } {
     }
     let name = a.command[0].clone()
     let program = std.sys.which(name, .BinaryOnly) ?? {
-        std.sys.Stdio.eprintln("secret-manager: command not found: $name")
+        std.sys.Stdio.eprintln("envfuse: command not found: $name")
         return 127
     }
     std.sys.exec_replace(program, a.command, env) ?? ()
-    std.sys.Stdio.eprintln("secret-manager: cannot run $program")
+    std.sys.Stdio.eprintln("envfuse: cannot run $program")
     126
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.sys.ProcSys, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
-        try { run()? } catch { Error { msg } => { std.sys.Stdio.eprintln("secret-manager: $msg"); 1 } }
+        try { run()? } catch { Error { msg } => { std.sys.Stdio.eprintln("envfuse: $msg"); 1 } }
     }
 }
