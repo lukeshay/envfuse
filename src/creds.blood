@@ -1,0 +1,259 @@
+/// The AWS CLI's credential chain (botocore's `create_credential_resolver`), in its order:
+///
+/// 1. environment variables (skipped when `--profile` is given)
+/// 2. assume role from the profile
+/// 3. assume role with web identity
+/// 4. SSO
+/// 5. shared credentials file
+/// 6. `aws login`
+/// 7. `credential_process`
+/// 8. config file
+/// 9. `AWS_CREDENTIAL_FILE`
+/// 10. Boto2 config
+/// 11. container (ECS, EKS Pod Identity)
+/// 12. EC2 instance metadata
+namespace sm
+
+pub struct Aws {
+    pub profiles: Profiles
+    pub profile: str
+    /// `--profile` was given, which turns off the credential variables.
+    pub explicit: bool
+    pub home: str
+    /// The region for STS and for `aws login` tokens that don't name one.
+    pub area: str
+}
+
+pub fn expand_home(path: str, home: str) -> str {
+    if path == "~" { home.clone() } else if path.starts_with("~/") { "$home${path[1..]}" } else { path.clone() }
+}
+
+priv fn read_ini(path: str) -> Map<str, Map<str, str>> needs { std.sys.Fs } fails { Error } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound | .NotDir | .IsDir => return Map.new(),
+        std.sys.IoError { .. } | std.Malformed { .. } => fail err("cannot read $path"),
+    }
+    try { parse_ini(text)? } catch { Error { msg } => fail err("$path: $msg") }
+}
+
+pub fn load_aws(given: Option<str>) -> Aws needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let home = std.sys.home_dir() ?? ""
+    let conf = expand_home(std.sys.Env.var_non_empty("AWS_CONFIG_FILE") ?? "~/.aws/config", home)
+    let cred = expand_home(std.sys.Env.var_non_empty("AWS_SHARED_CREDENTIALS_FILE") ?? "~/.aws/credentials", home)
+    let profiles = build_profiles(read_ini(conf)?, read_ini(cred)?)
+    let named = if given.is_some() { given.clone() } else {
+        let first = std.sys.Env.var_non_empty("AWS_DEFAULT_PROFILE")
+        if first.is_some() { first } else { std.sys.Env.var_non_empty("AWS_PROFILE") }
+    }
+    if named is .Some(name) && !profiles.merged.contains(name) { fail err("AWS profile \"$name\" does not exist") }
+    Aws { profiles, profile: named ?? "default", explicit: given.is_some(), home, area: "" }
+}
+
+/// `AWS_REGION`, the config's region, `AWS_DEFAULT_REGION`, then the profile's.
+pub fn pick_region(a: Aws, configured: Option<str>) -> str needs { std.sys.Env } fails { Error } {
+    if std.sys.Env.var_non_empty("AWS_REGION") is .Some(r) { return r }
+    if configured is .Some(r) { return r.clone() }
+    if std.sys.Env.var_non_empty("AWS_DEFAULT_REGION") is .Some(r) { return r }
+    let own = a.profiles.merged.get_cloned(a.profile) ?? Map.new()
+    own.get_cloned("region") ?? fail err("no AWS region: set defaults.ssm.region or AWS_REGION")
+}
+
+pub fn find_creds(a: Aws) -> Creds needs { Host } fails { Error } {
+    if !a.explicit { if env_creds()? is .Some(c) { return c } }
+    if role_profile(a, a.profile) { return assume_profile(a, a.profile, [a.profile.clone()])? }
+    if profile_creds(a, a.profile, !a.explicit)? is .Some(c) { return c }
+    if ec2_file_creds(a.home)? is .Some(c) { return c }
+    if boto_creds(a.home)? is .Some(c) { return c }
+    if container_creds()? is .Some(c) { return c }
+    if instance_creds(a.profiles.merged.get_cloned(a.profile) ?? Map.new()) is .Some(c) { return c }
+    fail err("no AWS credentials found (profile \"${a.profile}\")")
+}
+
+pub fn env_creds() -> Option<Creds> needs { std.sys.Env } fails { Error } {
+    let access_key = std.sys.Env.var_non_empty("AWS_ACCESS_KEY_ID") ?? return .None
+    let token = std.sys.Env.var_non_empty("AWS_SECURITY_TOKEN")
+    if token.is_none() { token = std.sys.Env.var_non_empty("AWS_SESSION_TOKEN") }
+    .Some(Creds {
+        access_key,
+        secret_key: std.sys.Env.var_non_empty("AWS_SECRET_ACCESS_KEY") ?? fail err("AWS_ACCESS_KEY_ID is set without AWS_SECRET_ACCESS_KEY"),
+        token,
+        via: "env",
+    })
+}
+
+priv fn static_creds(section: Map<str, str>, via: str) -> Option<Creds> fails { Error } {
+    let access_key = section.get_cloned("aws_access_key_id") ?? return .None
+    let token = section.get_cloned("aws_security_token")
+    if token.is_none() { token = section.get_cloned("aws_session_token") }
+    .Some(Creds {
+        access_key,
+        secret_key: section.get_cloned("aws_secret_access_key") ?? fail err("$via: aws_access_key_id without aws_secret_access_key"),
+        token,
+        via: via.clone(),
+    })
+}
+
+/// The providers tied to one profile; also what a `source_profile` resolves through.
+priv fn profile_creds(a: Aws, profile: str, use_env: bool) -> Option<Creds> needs { Host } fails { Error } {
+    let own = a.profiles.merged.get_cloned(profile) ?? Map.new()
+    if web_identity_creds(a, own, use_env)? is .Some(c) { return .Some(c) }
+    if sso_config(a.profiles, profile)? is .Some(s) { return .Some(sso_creds(s, a.home, profile)?) }
+    let shared = a.profiles.shared.get_cloned(profile) ?? Map.new()
+    if static_creds(shared, "shared-credentials-file")? is .Some(c) { return .Some(c) }
+    if own.get_cloned("login_session") is .Some(session) {
+        return .Some(login_creds(session, a.home, a.area, profile)?)
+    }
+    if own.get_cloned("credential_process") is .Some(cmd) { return .Some(process_creds(cmd)?) }
+    static_creds(a.profiles.config.get_cloned(profile) ?? Map.new(), "config-file")?
+}
+
+priv fn web_identity_creds(a: Aws, own: Map<str, str>, use_env: bool) -> Option<Creds> needs { Host } fails { Error } {
+    let path = web_setting(own, use_env, "web_identity_token_file", "AWS_WEB_IDENTITY_TOKEN_FILE") ?? return .None
+    if path.is_empty() { return .None }
+    let role = web_setting(own, use_env, "role_arn", "AWS_ROLE_ARN") ?? fail err("web identity is configured without a role ARN")
+    let session = web_setting(own, use_env, "role_session_name", "AWS_ROLE_SESSION_NAME") ?? session_name()
+    let token = std.sys.Fs.read_text(path) ?? fail err("cannot read the web identity token file $path")
+    .Some(assume_role_with_web_identity(a.area, role, session, token)?)
+}
+
+priv fn web_setting(own: Map<str, str>, use_env: bool, key: str, variable: str) -> Option<str> needs { std.sys.Env } {
+    if use_env { if std.sys.Env.var(variable) is .Some(v) { return .Some(v) } }
+    own.get_cloned(key)
+}
+
+priv fn session_name() -> str needs { std.sys.Clock } { "secret-manager-${std.sys.Clock.wall().ns / 1_000_000_000}" }
+
+priv fn role_profile(a: Aws, profile: str) -> bool {
+    let own = a.profiles.merged.get_cloned(profile) ?? return false
+    own.contains("role_arn") && !own.contains("web_identity_token_file")
+}
+
+priv fn has_static(section: Map<str, str>) -> bool {
+    section.contains("aws_access_key_id") || section.contains("aws_secret_access_key")
+}
+
+priv fn assume_profile(a: Aws, profile: str, visited: Vec<str>) -> Creds needs { Host } fails { Error } {
+    let own = a.profiles.merged.get_cloned(profile) ?? Map.new()
+    let source = role_source(a, own, profile, visited)?
+    let params: Vec<(str, str)> = [
+        ("RoleArn", own.get_cloned("role_arn") ?? ""),
+        ("RoleSessionName", own.get_cloned("role_session_name") ?? session_name()),
+    ]
+    if own.get_cloned("external_id") is .Some(id) { params.push(("ExternalId", id)) }
+    if own.get_cloned("duration_seconds") is .Some(d) {
+        if (std.num.parse_u64(d) ?? 0) > 0 { params.push(("DurationSeconds", d)) }
+    }
+    if own.get_cloned("mfa_serial") is .Some(serial) {
+        let code = std.sys.Tty.prompt_no_echo("Enter MFA code for $serial: ", 64) ?? fail err("profile \"$profile\" needs an MFA code, and there is no terminal to ask on")
+        params.push(("SerialNumber", serial))
+        params.push(("TokenCode", (code.to_str() ?? "").trim()))
+    }
+    assume_role(source, a.area, params)?
+}
+
+priv fn role_source(a: Aws, own: Map<str, str>, profile: str, visited: Vec<str>) -> Creds needs { Host } fails { Error } {
+    let from = own.get_cloned("source_profile")
+    let named = own.get_cloned("credential_source")
+    if from.is_some() && named.is_some() { fail err("profile \"$profile\" has both source_profile and credential_source") }
+    if named is .Some(kind) {
+        let got = match kind {
+            "Environment" => env_creds()?,
+            "EcsContainer" => container_creds()?,
+            "Ec2InstanceMetadata" => instance_creds(own),
+            _ => fail err("profile \"$profile\": credential_source \"$kind\" is not valid"),
+        }
+        return got ?? fail err("profile \"$profile\": no credentials from credential_source $kind")
+    }
+    let next = from ?? fail err("profile \"$profile\" has role_arn without source_profile or credential_source")
+    let source = a.profiles.merged.get_cloned(next) ?? fail err("source_profile \"$next\" in profile \"$profile\" does not exist")
+    // A profile may name itself to use its own static keys; any other repeat is a loop.
+    if visited.contains(next) && (next != profile || !has_static(source)) { fail err("source_profile loop at \"$next\"") }
+    if has_static(source) || !role_profile(a, next) {
+        return profile_creds(a, next, false)? ?? fail err("source_profile \"$next\" has no credentials")
+    }
+    let seen = visited.clone()
+    seen.push(next.clone())
+    assume_profile(a, next, seen)?
+}
+
+/// `credential_process` output, version 1.
+priv fn process_creds(command: str) -> Creds needs { std.sys.Process } fails { Error } {
+    let argv = shell_words(command)?
+    if argv.is_empty() { fail err("credential_process is empty") }
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
+    let out = std.sys.Process.run_status(cmd) ?? fail err("credential_process: could not run ${argv[0]}")
+    if !(out.status is std.sys.Exit.Code { code: 0 }) { fail err("credential_process failed: ${out.stderr.trim()}") }
+    let v = std.json.Value.parse(out.stdout) ?? fail err("credential_process did not print JSON")
+    let version = v.get_view("Version") ?? fail err("credential_process output has no Version")
+    if (version.as_u64() ?? 0) != 1 { fail err("credential_process output is not Version 1") }
+    Creds {
+        access_key: get_str(v, "AccessKeyId") ?? fail err("credential_process output has no AccessKeyId"),
+        secret_key: get_str(v, "SecretAccessKey") ?? fail err("credential_process output has no SecretAccessKey"),
+        token: get_str(v, "SessionToken"),
+        via: "custom-process",
+    }
+}
+
+/// Splits like a POSIX shell, without expansions.
+pub fn shell_words(line: str) -> Vec<str> fails { Error } {
+    let out: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let open = false
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        if quote == '\'' {
+            if c == '\'' { quote = 0 } else { word.push_byte(c) }
+        } else if quote == '"' {
+            if c == '"' { quote = 0 }
+            else if c == '\\' && i + 1 < line.len() && (line.byte(i + 1) == '"' || line.byte(i + 1) == '\\') { i += 1; word.push_byte(line.byte(i)) }
+            else { word.push_byte(c) }
+        } else if c == '\'' || c == '"' {
+            quote = c
+            open = true
+        } else if c == '\\' {
+            if i + 1 == line.len() { fail err("credential_process ends in a backslash") }
+            i += 1
+            word.push_byte(line.byte(i))
+            open = true
+        } else if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            if open { out.push(word.to_str() ?? "") }
+            word.clear()
+            open = false
+        } else {
+            word.push_byte(c)
+            open = true
+        }
+        i += 1
+    }
+    if quote != 0 { fail err("credential_process has an unclosed quote") }
+    if open { out.push(word.to_str() ?? "") }
+    out
+}
+
+/// `AWS_CREDENTIAL_FILE` from the original EC2 command-line tools.
+priv fn ec2_file_creds(home: str) -> Option<Creds> needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let path = expand_home(std.sys.Env.var("AWS_CREDENTIAL_FILE") ?? return .None, home)
+    let text = std.sys.Fs.read_text(path) ?? fail err("cannot read AWS_CREDENTIAL_FILE")
+    let found: Map<str, str> = Map.new()
+    for line in text.lines() {
+        if (try line.find("=")).ok() is .Some(at) { found.insert(line[0..at].trim(), line[at + 1..].trim()) }
+    }
+    .Some(Creds {
+        access_key: found.get_cloned("AWSAccessKeyId") ?? return .None,
+        secret_key: found.get_cloned("AWSSecretKey") ?? fail err("AWS_CREDENTIAL_FILE has no AWSSecretKey"),
+        token: .None,
+        via: "ec2-credentials-file",
+    })
+}
+
+priv fn boto_creds(home: str) -> Option<Creds> needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let paths: Vec<str> = if std.sys.Env.var("BOTO_CONFIG") is .Some(p) { [p] } else { ["/etc/boto.cfg", "~/.boto"] }
+    for p in paths {
+        let section = read_ini(expand_home(p, home))?.get_cloned("Credentials") ?? continue
+        if static_creds(section, "boto-config")? is .Some(c) { return .Some(Creds { token: .None, ..c }) }
+    }
+    .None
+}

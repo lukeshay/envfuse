@@ -1,0 +1,71 @@
+/// `{name}` templates over typed vars. `{{` and `}}` are literal braces.
+namespace sm
+
+@derive(Copy, Eq)
+pub enum VarType { String, Number, Boolean }
+
+pub struct Var {
+    pub kind: VarType
+    pub text: str
+}
+
+/// Checks `raw` against `kind`. Booleans normalize to `true` or `false`.
+pub fn Var.parse(name: str, kind: VarType, raw: str) -> Var fails { Error } {
+    match kind {
+        .String => Var { kind, text: raw.clone() },
+        .Number => {
+            if !is_json_number(raw) { fail err("var \"$name\" must be a number") }
+            Var { kind, text: raw.clone() }
+        },
+        .Boolean => {
+            let low = std.text.ascii_lower_str(raw)
+            if low == "true" || low == "1" { return Var { kind, text: "true" } }
+            if low == "false" || low == "0" { return Var { kind, text: "false" } }
+            fail err("var \"$name\" must be true or false")
+        },
+    }
+}
+
+priv fn is_json_number(raw: str) -> bool {
+    try { std.json.Value.parse(raw)?.is_number() } catch { std.json.Bad { .. } => false }
+}
+
+/// Fills in every `{name}` in `text`.
+pub fn render(text: str, vars: Map<str, Var>) -> str fails { Error } {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let c = text.byte(at)
+        let doubled = at + 1 < text.len() && text.byte(at + 1) == c
+        if c == '{' && !doubled {
+            let end = text.find_from("}", at) ?? fail err("unclosed { in \"$text\"")
+            let name: str = text[at + 1..end]
+            let v = vars.get_view(name) ?? fail err("unknown var \"$name\" in \"$text\"")
+            out.push(v.text)
+            at = end + 1
+        } else if c == '}' && !doubled {
+            fail err("unmatched } in \"$text\"")
+        } else if c == '{' || c == '}' {
+            out.push(if c == '{' { "{" } else { "}" })
+            at += 2
+        } else {
+            let from = at
+            while at < text.len() && text.byte(at) != '{' && text.byte(at) != '}' { at += 1 }
+            out.push(text[from..at])
+        }
+    }
+    out
+}
+
+/// `{name}` or `{!name}`, where `name` is a boolean var.
+pub fn render_bool(text: str, vars: Map<str, Var>) -> bool fails { Error } {
+    if !text.starts_with("{") || !text.ends_with("}") || text.len() < 3 {
+        fail err("\"$text\" must be true, false, {var} or {!var}")
+    }
+    let negate = text.byte(1) == '!'
+    let from: u64 = if negate { 2 } else { 1 }
+    let name: str = text[from..text.len() - 1]
+    let v = vars.get_view(name) ?? fail err("unknown var \"$name\" in \"$text\"")
+    if v.kind != .Boolean { fail err("var \"$name\" must be a boolean to use in \"$text\"") }
+    (v.text == "true") != negate
+}

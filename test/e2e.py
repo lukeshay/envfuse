@@ -1,0 +1,420 @@
+#!/usr/bin/env python3
+"""End-to-end tests against a fake AWS.
+
+Every credential scenario runs through both botocore and secret-manager, and both must pick the same
+access key. The fake checks each SigV4 signature with botocore's signer and each DPoP proof.
+
+    pip install botocore awscrt cryptography
+    blood build sm.main -o ./secret-manager && python3 test/e2e.py
+"""
+import base64, datetime, hashlib, json, os, re, shutil, stat, subprocess, sys, tempfile, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from botocore.auth import SigV4Auth
+from botocore.awsrequest import AWSRequest
+from botocore.credentials import Credentials
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+
+BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "secret-manager")
+KEY = ec.generate_private_key(ec.SECP256R1())
+PARAMS = {f"/app/dev/P{i}": f"value-{i}" for i in range(25)}
+PARAMS["/app/dev/TRICKY"] = "line1\nline2\t\"q\" $HOME é = {x}"
+log, problems, flaky = [], [], {}
+
+
+def now(delta=0):
+    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=delta)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def b64d(s):
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def creds_json(key, token="Token"):
+    return {"Code": "Success", "AccessKeyId": key, "SecretAccessKey": "secret-" + key, token: "token-" + key, "Expiration": now(3600)}
+
+
+class Fake(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, status, body, kind="application/json"):
+        data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def signer(self, body, service):
+        """The access key, once the signature checks out."""
+        auth = self.headers.get("Authorization", "")
+        m = re.match(r"AWS4-HMAC-SHA256 Credential=([^/]+)/(\d+)/([^/]+)/([^/]+)/aws4_request, SignedHeaders=([^,]+), Signature=(\w+)$", auth)
+        if not m:
+            problems.append(f"unsigned {service} request: {auth!r}")
+            return None
+        key, _, region, svc, names, sig = m.groups()
+        token = self.headers.get("X-Amz-Security-Token")
+        req = AWSRequest("POST", f"http://{self.headers['Host']}{self.path}", data=body)
+        for n in names.split(";"):
+            if n != "host":
+                req.headers[n] = self.headers[n]
+        a = SigV4Auth(Credentials(key, "secret-" + key, token), service, region)
+        req.context["timestamp"] = self.headers["X-Amz-Date"]
+        want = a.signature(a.string_to_sign(req, a.canonical_request(req)), req)
+        if want != sig or svc != service:
+            problems.append(f"bad signature on {service} by {key}")
+        if token and "x-amz-security-token" not in names:
+            problems.append("session token was not signed")
+        return key
+
+    def do_PUT(self):
+        log.append("imds-token")
+        if self.path != "/latest/api/token" or not self.headers.get("x-aws-ec2-metadata-token-ttl-seconds"):
+            return self.reply(400, "")
+        self.reply(200, "imds-session", "text/plain")
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        if u.path.startswith("/latest/meta-data/iam/security-credentials/"):
+            if self.headers.get("x-aws-ec2-metadata-token") != "imds-session":
+                return self.reply(401, "")
+            role = u.path.rsplit("/", 1)[1]
+            return self.reply(200, creds_json("IMDS") if role else "my-role", "text/plain")
+        if u.path == "/container":
+            if self.headers.get("Authorization") != "container-secret":
+                return self.reply(403, {})
+            return self.reply(200, creds_json("CONTAINER"))
+        if u.path == "/federation/credentials":
+            q, tok = parse_qs(u.query), self.headers.get("x-amz-sso_bearer_token")
+            log.append(f"sso:{tok}")
+            if tok not in ("sso-good", "sso-fresh"):
+                return self.reply(401, {"message": "Session token not found or invalid", "__type": "UnauthorizedException"})
+            key = "SSO-" + q["role_name"][0].replace(" ", "_") + "-" + q["account_id"][0]
+            return self.reply(200, {"roleCredentials": {"accessKeyId": key, "secretAccessKey": "secret-" + key, "sessionToken": "t", "expiration": 4102444800000}})
+        self.reply(404, {})
+
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        body = raw.decode()
+        if self.headers.get("X-Amz-Target") == "AmazonSSM.GetParameters":
+            key = self.signer(raw, "ssm")
+            asked = json.loads(body)
+            log.append(f"ssm:{len(asked['Names'])}")
+            if len(asked["Names"]) > 10 or not asked["WithDecryption"]:
+                problems.append("bad GetParameters input")
+            if flaky.get("ssm", 0) > 0:
+                flaky["ssm"] -= 1
+                return self.reply(400, {"__type": "ThrottlingException", "message": "Rate exceeded"})
+            if key == "DENIED":
+                return self.reply(400, {"__type": "AccessDeniedException", "Message": "User is not authorized"})
+            found = []
+            for n in asked["Names"]:
+                if n == "/who":
+                    found.append({"Name": n, "Value": key, "Version": 1})
+                elif n.split(":")[0] in PARAMS:
+                    base, _, sel = n.partition(":")
+                    p = {"Name": base, "Value": PARAMS[base]}
+                    if sel:
+                        p["Selector"] = ":" + sel
+                    found.append(p)
+            got = {p["Name"] + p.get("Selector", "") for p in found}
+            return self.reply(200, {"Parameters": found[::-1], "InvalidParameters": [n for n in asked["Names"] if n not in got]})
+        if self.path == "/token":
+            q = json.loads(body)
+            log.append("oidc")
+            if q != {"clientId": "cid", "clientSecret": "csecret", "grantType": "refresh_token", "refreshToken": "refresh-1"}:
+                return self.reply(400, {"error": "invalid_grant"})
+            return self.reply(200, {"accessToken": "sso-fresh", "expiresIn": 28800, "refreshToken": "refresh-2", "tokenType": "Bearer"})
+        if self.path == "/v1/token":
+            log.append("signin")
+            self.check_dpop()
+            q = json.loads(body)
+            if q != {"clientId": "lid", "grantType": "refresh_token", "refreshToken": "lr-1"}:
+                problems.append(f"bad signin body {q}")
+            return self.reply(200, {"accessToken": {"accessKeyId": "LOGIN2", "secretAccessKey": "secret-LOGIN2", "sessionToken": "t2"}, "tokenType": "aws_sigv4", "expiresIn": 900, "refreshToken": "lr-2"})
+        q = {k: v[0] for k, v in parse_qs(body).items()}
+        if q.get("Action") == "AssumeRole":
+            by = self.signer(raw, "sts")
+            key = f"{by}>{q['RoleArn'].rsplit('/', 1)[1]}" + (f"+{q['ExternalId']}" if "ExternalId" in q else "")
+        elif q.get("Action") == "AssumeRoleWithWebIdentity":
+            if "Authorization" in self.headers:
+                problems.append("web identity call was signed")
+            key = f"WEB-{q['WebIdentityToken']}>{q['RoleArn'].rsplit('/', 1)[1]}"
+        else:
+            return self.reply(404, {})
+        key = key.replace("/", "_")
+        esc = key.replace(">", "&gt;")
+        act = q["Action"]
+        self.reply(200, f"<{act}Response xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"><{act}Result><AssumedRoleUser><AssumedRoleId>A:b</AssumedRoleId><Arn>arn:aws:sts::123456789012:assumed-role/x/y</Arn></AssumedRoleUser><Credentials><AccessKeyId>{esc}</AccessKeyId><SecretAccessKey>secret-{esc}</SecretAccessKey><SessionToken>tok+/=</SessionToken><Expiration>{now(3600)}</Expiration></Credentials></{act}Result></{act}Response>", "text/xml")
+
+    def check_dpop(self):
+        try:
+            h, c, s = self.headers["DPoP"].split(".")
+            head, claims, sig = json.loads(b64d(h)), json.loads(b64d(c)), b64d(s)
+            x, y = (int.from_bytes(b64d(head["jwk"][k]), "big") for k in "xy")
+            pub = ec.EllipticCurvePublicNumbers(x, y, ec.SECP256R1()).public_key()
+            assert pub.public_numbers() == KEY.public_key().public_numbers(), "wrong key"
+            assert len(sig) == 64, "signature length"
+            pub.verify(encode_dss_signature(int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big")), f"{h}.{c}".encode(), ec.ECDSA(hashes.SHA256()))
+            assert (head["typ"], head["alg"], claims["htm"]) == ("dpop+jwt", "ES256", "POST")
+            assert claims["htu"] == f"http://{self.headers['Host']}/v1/token", claims["htu"]
+        except Exception as e:
+            problems.append(f"bad DPoP proof: {e!r}")
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+URL = f"http://127.0.0.1:{server.server_port}"
+
+BOTO = """
+import sys, botocore.session
+s = botocore.session.Session(profile=sys.argv[1] or None)
+try:
+    c = s.get_credentials()
+    print(c.get_frozen_credentials().access_key if c else 'ERROR')
+except Exception as e:
+    print('ERROR', file=sys.stdout); print(repr(e), file=sys.stderr)
+"""
+
+
+class Home:
+    def __init__(self, config="", credentials="", files=None):
+        self.dir = tempfile.mkdtemp()
+        for name, text in {".aws/config": config, ".aws/credentials": credentials, **(files or {})}.items():
+            path = os.path.join(self.dir, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text.replace("$HOME", self.dir).replace("$URL", URL))
+        with open(os.path.join(self.dir, "secret-manager.json"), "w") as f:
+            json.dump({"env": {"WHO": "ssm:///who"}}, f)
+
+    def env(self, extra):
+        return {"HOME": self.dir, "PATH": os.environ["PATH"], "AWS_REGION": "us-west-2", "AWS_DEFAULT_REGION": "us-west-2", "AWS_ENDPOINT_URL": URL,
+                "AWS_EC2_METADATA_DISABLED": "true", **{k: v.replace("$HOME", self.dir).replace("$URL", URL) for k, v in extra.items()}}
+
+    def read(self, name):
+        with open(os.path.join(self.dir, name)) as f:
+            return json.load(f)
+
+
+def run(home, args, env=None, **kw):
+    return subprocess.run([BIN, *args], cwd=home.dir, env=home.env(env or {}), capture_output=True, text=True, timeout=60, **kw)
+
+
+failed = 0
+
+
+def check(name, ok, detail=""):
+    global failed
+    if problems:
+        ok, detail = False, f"{detail} {problems}"
+        problems.clear()
+    failed += not ok
+    print(("ok   " if ok else "FAIL ") + name + ("" if ok else f"\n     {detail}"))
+
+
+def same(name, want, make, env=None, profile=""):
+    """botocore and secret-manager must both end up with `want`."""
+    a, b = make(), make()
+    boto = subprocess.run([sys.executable, "-c", BOTO, profile], env=a.env(env or {}), capture_output=True, text=True, timeout=60)
+    problems.clear()
+    ours = run(b, [*(["--profile", profile] if profile else []), "--", "printenv", "WHO"], env)
+    got = ours.stdout.strip() if ours.returncode == 0 else "ERROR"
+    check(name, boto.stdout.strip() == want == got, f"want {want}, botocore {boto.stdout.strip()} {boto.stderr[-300:]}, ours {got} {ours.stderr}")
+    return b, ours
+
+
+def keys(k):
+    return f"aws_access_key_id = {k}\naws_secret_access_key = secret-{k}\n"
+
+
+sha1 = lambda s: hashlib.sha1(s.encode()).hexdigest()
+START = "https://example.awsapps.com/start"
+SSO_SESSION = f"[default]\nsso_session = corp\nsso_account_id = 123456789012\nsso_role_name = Admin Role\n[sso-session corp]\nsso_region = us-east-1\nsso_start_url = {START}\nsso_registration_scopes = sso:account:access\n"
+SSO_LEGACY = f"[default]\nsso_region = us-east-1\nsso_start_url = {START}\nsso_account_id = 123456789012\nsso_role_name = Admin Role\n"
+SSO_KEY = "SSO-Admin_Role-123456789012"
+
+
+def sso_file(token, left, key="corp", **more):
+    return {f".aws/sso/cache/{sha1(key)}.json": json.dumps({"startUrl": START, "region": "us-east-1", "accessToken": token, "expiresAt": now(left), **more})}
+
+
+REFRESH = dict(clientId="cid", clientSecret="csecret", refreshToken="refresh-1", registrationExpiresAt=now(86400))
+SESSION = "arn:aws:iam::123456789012:user/me"
+LOGIN_FILE = f".aws/login/cache/{hashlib.sha256(SESSION.encode()).hexdigest()}.json"
+
+
+def login_file(left, fmt=serialization.PrivateFormat.TraditionalOpenSSL):
+    pem = KEY.private_bytes(serialization.Encoding.PEM, fmt, serialization.NoEncryption()).decode()
+    return {LOGIN_FILE: json.dumps({"accessToken": {"accessKeyId": "LOGIN1", "secretAccessKey": "secret-LOGIN1", "sessionToken": "t1", "accountId": "123456789012", "expiresAt": now(left)},
+                                    "tokenType": "aws_sigv4", "refreshToken": "lr-1", "clientId": "lid", "dpopKey": pem, "idToken": "keep-me"})}
+
+
+LOGIN = f"login_session = {SESSION}\n"
+PROC = "credential_process = $HOME/proc.sh 'a b'\n"
+PROC_FILE = {"proc.sh": '#!/bin/sh\n[ "$1" = "a b" ] || exit 1\necho \'{"Version":1,"AccessKeyId":"PROC","SecretAccessKey":"secret-PROC"}\'\n'}
+ENV = {"AWS_ACCESS_KEY_ID": "ENV", "AWS_SECRET_ACCESS_KEY": "secret-ENV", "AWS_SESSION_TOKEN": "env-token"}
+CONTAINER = {"AWS_CONTAINER_CREDENTIALS_FULL_URI": "$URL/container", "AWS_CONTAINER_AUTHORIZATION_TOKEN": "container-secret"}
+IMDS = {"AWS_EC2_METADATA_DISABLED": "false", "AWS_EC2_METADATA_SERVICE_ENDPOINT": "$URL"}
+WEB = {"AWS_WEB_IDENTITY_TOKEN_FILE": "$HOME/jwt", "AWS_ROLE_ARN": "arn:aws:iam::1:role/ci", "AWS_ROLE_SESSION_NAME": "ci-run"}
+ROLE = "role_arn = arn:aws:iam::1:role/"
+
+
+def with_proc(*a, **k):
+    k["files"] = {**k.get("files", {}), **PROC_FILE}
+    h = Home(*a, **k)
+    os.chmod(os.path.join(h.dir, "proc.sh"), 0o755)
+    return h
+
+
+def credentials():
+    print("credential providers, against botocore")
+    everything = lambda: with_proc("[default]\n" + keys("CONFIG") + PROC, "[default]\n" + keys("SHARED"))
+    same("env", "ENV", everything, ENV)
+    same("env beats AWS_PROFILE", "ENV", lambda: Home("[profile p]\n" + keys("P")), {**ENV, "AWS_PROFILE": "p"})
+    same("--profile beats env", "P", lambda: Home("[profile p]\n" + keys("P")), ENV, "p")
+    same("shared beats process and config", "SHARED", everything)
+    same("process beats config", "PROC", lambda: with_proc("[default]\n" + keys("CONFIG") + PROC))
+    same("config file", "CONFIG", lambda: Home("[default]\n" + keys("CONFIG")))
+    same("AWS_PROFILE", "P", lambda: Home("[default]\n" + keys("D") + "[profile p]\n" + keys("P")), {"AWS_PROFILE": "p"})
+    same("quoted profile with comments and nesting", "P", lambda: Home('# c\n[profile "my p"]\n; c\ns3 =\n  max = 1\n  aws_access_key_id = NO\nAWS_ACCESS_KEY_ID: P\naws_secret_access_key=secret-P\n'), {"AWS_PROFILE": "my p"})
+    same("missing profile", "ERROR", lambda: Home("[default]\n" + keys("D")), {"AWS_PROFILE": "nope"})
+    same("half a key pair", "ERROR", lambda: Home("[default]\naws_access_key_id = X\n"))
+    role = "[default]\n" + ROLE + "a\nsource_profile = base\n"
+    same("assume role", "BASE>a", lambda: Home(role, "[base]\n" + keys("BASE")))
+    same("assume role with external id", "BASE>a+x1", lambda: Home(role + "external_id = x1\nduration_seconds = 900\n", "[base]\n" + keys("BASE")))
+    same("assume role beats shared", "BASE>a", lambda: Home(role, "[default]\n" + keys("SHARED") + "[base]\n" + keys("BASE")))
+    same("role chain", "BASE>b>a", lambda: Home("[default]\n" + ROLE + "a\nsource_profile = mid\n[profile mid]\n" + ROLE + "b\nsource_profile = base\n", "[base]\n" + keys("BASE")))
+    same("role from its own keys", "SELF>a", lambda: Home("[default]\n" + ROLE + "a\nsource_profile = default\n" + keys("SELF")))
+    same("role loop", "ERROR", lambda: Home("[default]\n" + ROLE + "a\nsource_profile = b\n[profile b]\n" + ROLE + "b\nsource_profile = default\n"))
+    same("role with no source", "ERROR", lambda: Home("[default]\n" + ROLE + "a\n"))
+    same("role from process", "PROC>a", lambda: with_proc("[default]\n" + ROLE + "a\nsource_profile = p\n[profile p]\n" + PROC))
+    same("role from sso", SSO_KEY + ">a", lambda: Home("[profile r]\n" + ROLE + "a\nsource_profile = default\n" + SSO_SESSION, files=sso_file("sso-good", 7200)), {"AWS_PROFILE": "r"})
+    same("role from Environment", "ENV>a", lambda: Home("[profile r]\n" + ROLE + "a\ncredential_source = Environment\n"), ENV, "r")
+    same("role from EcsContainer", "CONTAINER>a", lambda: Home("[default]\n" + ROLE + "a\ncredential_source = EcsContainer\n"), CONTAINER)
+    same("role from Ec2InstanceMetadata", "IMDS>a", lambda: Home("[default]\n" + ROLE + "a\ncredential_source = Ec2InstanceMetadata\n"), IMDS)
+    same("web identity from env", "WEB-jwt.x>ci", lambda: Home("", "[default]\n" + keys("SHARED"), {"jwt": "jwt.x"}), WEB)
+    same("web identity from profile", "WEB-jwt.x>w", lambda: Home("[default]\n" + ROLE + "w\nweb_identity_token_file = $HOME/jwt\n", files={"jwt": "jwt.x"}))
+    same("web identity without role", "ERROR", lambda: Home(files={"jwt": "j"}), {"AWS_WEB_IDENTITY_TOKEN_FILE": "$HOME/jwt"})
+    same("sso session beats shared", SSO_KEY, lambda: Home(SSO_SESSION, "[default]\n" + keys("SHARED"), sso_file("sso-good", 7200)))
+    same("sso legacy", SSO_KEY, lambda: Home(SSO_LEGACY, files=sso_file("sso-good", 7200, START)))
+    same("sso legacy expired", "ERROR", lambda: Home(SSO_LEGACY, files=sso_file("sso-good", -5, START)))
+    same("sso not signed in", "ERROR", lambda: Home(SSO_SESSION))
+    same("sso rejected token", "ERROR", lambda: Home(SSO_SESSION, files=sso_file("sso-bad", 7200)))
+    log.clear()
+    h, _ = same("sso refresh", SSO_KEY, lambda: Home(SSO_SESSION, files=sso_file("sso-old", -60, **REFRESH)))
+    path = f".aws/sso/cache/{sha1('corp')}.json"
+    saved = h.read(path)
+    mode = stat.S_IMODE(os.stat(os.path.join(h.dir, path)).st_mode)
+    check("sso refresh is saved privately", (saved["accessToken"], saved["refreshToken"], saved["clientId"], saved["startUrl"], mode) == ("sso-fresh", "refresh-2", "cid", START, 0o600), f"{saved} {mode:o}")
+    same("sso failed refresh uses the live token", SSO_KEY, lambda: Home(SSO_SESSION, files=sso_file("sso-good", 300, **{**REFRESH, "refreshToken": "bad"})))
+    same("aws login", "LOGIN1", lambda: Home("[default]\n" + LOGIN, files=login_file(800)))
+    same("shared beats aws login", "SHARED", lambda: Home("[default]\n" + LOGIN, "[default]\n" + keys("SHARED"), login_file(800)))
+    same("aws login beats process", "LOGIN1", lambda: with_proc("[default]\n" + LOGIN + PROC, files=login_file(800)))
+    h, _ = same("aws login refresh", "LOGIN2", lambda: Home("[default]\n" + LOGIN, files=login_file(-60)))
+    saved = h.read(LOGIN_FILE)
+    check("aws login refresh is saved", (saved["accessToken"]["accessKeyId"], saved["accessToken"]["accountId"], saved["refreshToken"], saved["idToken"]) == ("LOGIN2", "123456789012", "lr-2", "keep-me"), saved)
+    pk8 = run(Home("[default]\n" + LOGIN, files=login_file(-60, serialization.PrivateFormat.PKCS8)), ["--", "printenv", "WHO"])
+    check("aws login with a PKCS#8 key", pk8.stdout.strip() == "LOGIN2", pk8.stderr)
+    same("process failure", "ERROR", lambda: Home("[default]\ncredential_process = false\n" + keys("CONFIG")))
+    same("AWS_CREDENTIAL_FILE", "EC2FILE", lambda: Home(files={"ec2": "AWSAccessKeyId=EC2FILE\nAWSSecretKey=secret-EC2FILE\n"}), {"AWS_CREDENTIAL_FILE": "$HOME/ec2", **CONTAINER})
+    same("boto config", "BOTO", lambda: Home(files={".boto": "[Credentials]\n" + keys("BOTO")}), CONTAINER)
+    same("container beats instance", "CONTAINER", Home, {**CONTAINER, **IMDS})
+    same("container token file", "CONTAINER", lambda: Home(files={"tok": "container-secret"}), {"AWS_CONTAINER_CREDENTIALS_FULL_URI": "$URL/container", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": "$HOME/tok"})
+    same("instance role", "IMDS", Home, IMDS)
+    same("nothing configured", "ERROR", Home)
+    r = run(Home(), ["--", "true"], {"AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://evil.example/x"})
+    check("container URL on another host is refused", r.returncode == 1 and "not an allowed host" in r.stderr, r.stderr)
+
+
+CONFIG = {
+    "vars": {
+        "stage": {"type": "string", "from": [{"env": "SST_STAGE"}, {"file": ".sst/stage"}, {"env": "USER"}]},
+        "ci": {"type": "boolean", "from": [{"env": "CI"}, {"value": False}]},
+        "logLevel": {"type": "string", "from": [{"env": "LOG"}, {"value": "info"}]},
+        "port": {"type": "number", "from": [{"value": 8080}]},
+    },
+    "defaults": {"ssm": {"region": "us-east-1"}},
+    "env": {
+        "P1": "ssm:///app/{stage}/P1",
+        "MAYBE": {"from": "ssm:///app/{stage}/NOPE", "optional": "{!ci}"},
+        "LOG_LEVEL": {"from": "ssm:///app/{stage}/LOG", "default": "{logLevel}"},
+        "PORT": {"default": "{port}"},
+    },
+}
+
+
+def cli():
+    print("cli")
+
+    def go(conf, args, env=None, files=None, **kw):
+        h = Home(files=files)
+        with open(os.path.join(h.dir, "secret-manager.json"), "w") as f:
+            f.write(conf if isinstance(conf, str) else json.dumps(conf))
+        return run(h, args, {**ENV, **(env or {})}, **kw)
+
+    show = ["--", "sh", "-c", 'echo "$P1|${MAYBE-unset}|$LOG_LEVEL|$PORT"']
+    r = go(CONFIG, ["--var", "stage=dev", *show])
+    check("--var, optional and default", r.stdout == "value-1|unset|info|8080\n", r)
+    r = go(CONFIG, show, files={".sst/stage": "dev\n"}, env={"USER": "me"})
+    check("var from file beats later sources", r.stdout.startswith("value-1|"), r)
+    r = go(CONFIG, show, files={".sst/stage": "other\n"}, env={"SST_STAGE": "dev"})
+    check("var from env beats file", r.stdout.startswith("value-1|"), r)
+    r = go(CONFIG, ["--var", "stage=dev", *show], env={"CI": "true"})
+    check("missing required parameter fails in CI", r.returncode == 1 and r.stdout == "" and "MAYBE (ssm:///app/dev/NOPE)" in r.stderr, r)
+    r = go(CONFIG, ["--var", "stage=dev", *show], env={"P1": "mine", "LOG_LEVEL": "debug"})
+    check("existing variables win", r.stdout == "mine|unset|debug|8080\n", r)
+    r = go(CONFIG, show)
+    check("unset var is named", r.returncode == 1 and 'unknown var "stage"' in r.stderr, r)
+    r = go(CONFIG, ["--var", "stag=dev", *show])
+    check("undeclared --var fails", r.returncode == 1 and "--var stag" in r.stderr, r)
+    r = go(CONFIG, ["--var", "stage=dev", "--var", "ci=maybe", *show])
+    check("bad boolean fails", r.returncode == 1 and '"ci" must be true or false' in r.stderr, r)
+    many = {"env": {f"P{i}": f"ssm:///app/dev/P{i}" for i in range(25)}}
+    log.clear()
+    r = go(many, ["--", "sh", "-c", "env | grep -c ^P[0-9]"])
+    check("25 parameters in batches of 10", r.stdout == "25\n" and log == ["ssm:10", "ssm:10", "ssm:5"], f"{r} {log}")
+    r = go({"env": {"T": "ssm:///app/dev/TRICKY", "V": "ssm:///app/dev/P1:3"}}, ["--", "sh", "-c", 'printf %s "$T"; printf "|%s" "$V"'])
+    check("values survive intact, and version selectors work", r.stdout == PARAMS["/app/dev/TRICKY"] + "|value-1", r)
+    flaky["ssm"] = 2
+    r = go(many, ["--", "true"])
+    check("throttling is retried", r.returncode == 0, r)
+    r = go(many, ["--", "true"], env={"AWS_ACCESS_KEY_ID": "DENIED", "AWS_SECRET_ACCESS_KEY": "secret-DENIED"})
+    check("AWS errors are shown without secrets", r.returncode == 1 and "AccessDeniedException: User is not authorized" in r.stderr and "secret-DENIED" not in r.stderr, r)
+    log.clear()
+    r = go({"env": {"A": {"default": "x{{y}}"}}}, ["--", "printenv", "A"])
+    check("no AWS call without parameters", r.stdout == "x{y}\n" and log == [], r)
+    r = go(CONFIG, ["--var", "stage=dev", "--", "sh", "-c", "cat; exit 7"], input="hi")
+    check("stdin and exit status pass through", (r.returncode, r.stdout) == (7, "hi"), r)
+    r = go(CONFIG, ["--var=stage=dev", "sh", "-c", 'echo "$@"', "x", "--var", "a b"])
+    check("command arguments are untouched", r.stdout == "--var a b\n", r)
+    r = go(CONFIG, ["--var", "stage=dev", "--", "no-such-command"])
+    check("command not found is 127", r.returncode == 127, r)
+    r = go(CONFIG, ["--var", "stage=dev", "--", "sh", "-c", "grep -E 'SigIgn|SigBlk' /proc/self/status; ls /proc/self/fd | wc -l"])
+    check("child gets clean signals and descriptors", r.stdout.split() == ["SigBlk:", "0" * 16, "SigIgn:", "0" * 16, "4"], r)
+    for name, bad, why in [
+        ("unknown key", {"env": {}, "sources": {}}, 'unknown key "sources"'),
+        ("typo in entry", {"env": {"A": {"from": "ssm:///a", "optonal": True}}}, 'unknown key "optonal"'),
+        ("bad type", {"vars": {"a": {"type": "int"}}, "env": {}}, "vars.a.type"),
+        ("unknown scheme", {"env": {"A": "vault:///a"}}, 'unknown source "vault"'),
+        ("string var in optional", {"vars": {"s": {"from": [{"value": "x"}]}}, "env": {"A": {"from": "ssm:///a", "optional": "{s}"}}}, "must be a boolean"),
+        ("duplicate variable", '{"env":{"A":"ssm:///a","A":"ssm:///b"}}', "duplicate key"),
+        ("not JSON", "{", "not valid JSON"),
+    ]:
+        r = go(bad, ["--", "true"])
+        check(f"config: {name}", r.returncode == 1 and why in r.stderr, r)
+    h = Home(files={"sub/deep/x": ""})
+    r = subprocess.run([BIN, "--", "printenv", "WHO"], cwd=os.path.join(h.dir, "sub/deep"), env=h.env(ENV), capture_output=True, text=True)
+    check("config is found in a parent folder", r.stdout == "ENV\n", r)
+
+
+credentials()
+cli()
+print(f"{failed} failed" if failed else "all passed")
+sys.exit(bool(failed))

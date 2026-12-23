@@ -1,0 +1,17 @@
+Package {
+    name: "secret_manager"
+    version: "0.1.0"
+    entry: "sm.main"
+    toolchain: "0.0.19"
+    src: "src"
+    // For `execve`, through std.
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

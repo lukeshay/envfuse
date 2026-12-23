@@ -1,0 +1,49 @@
+/// SSM Parameter Store.
+namespace sm
+
+/// `GetParameters` takes at most this many names.
+priv const SSM_BATCH: u64 = 10
+
+/// Decrypted values by requested name. Parameters that don't exist are left out.
+pub fn ssm_get(c: Creds, area: str, names: Vec<str>) -> Map<str, str> needs { http.Client, std.sys.Env, std.sys.Clock } fails { Error } {
+    let base = endpoint(.Ssm, area)?
+    let out: Map<str, str> = Map.new()
+    let at: u64 = 0
+    while at < names.len() {
+        let batch = names.slice(at, std.num.min(at + SSM_BATCH, names.len()))
+        let headers = sign_post(c, area, "ssm", url_host(base), [
+            ("content-type", "application/x-amz-json-1.1"),
+            ("x-amz-target", "AmazonSSM.GetParameters"),
+        ], ssm_body(batch), amz_date(std.sys.Clock.wall()))
+        let r = call(.Post, "$base/", headers, ssm_body(batch))?
+        if r.status != 200 { fail err("SSM GetParameters failed (credentials from ${c.via}): ${aws_problem(r)}") }
+        read_parameters(r.body, batch, mut out)?
+        at += SSM_BATCH
+    }
+    out
+}
+
+pub fn ssm_body(names: Vec<str>) -> str {
+    let list = ""
+    for n in names {
+        if list.len() > 0 { list.push(",") }
+        list.push(json_str(n).encode())
+    }
+    "{\"Names\":[$list],\"WithDecryption\":true}"
+}
+
+/// SSM answers with a bare name even when asked by ARN, `name:version` or `name:label`.
+pub fn read_parameters(body: str, asked: Vec<str>, mut out: Map<str, str>) fails { Error } {
+    let v = std.json.Value.parse(body) ?? fail err("SSM returned an unreadable response")
+    let list = v.get_view("Parameters") ?? fail err("SSM returned no Parameters")
+    for i in 0..list.len() {
+        let p = list.at_view(i) ?? continue
+        let name = get_str(p, "Name") ?? ""
+        let arn = get_str(p, "ARN") ?? ""
+        let selector = get_str(p, "Selector") ?? ""
+        let value = get_str(p, "Value") ?? fail err("SSM returned $name without a value")
+        for a in asked {
+            if a == "$name$selector" || (!arn.is_empty() && a == "$arn$selector") { out.insert(a.clone(), value.clone()) }
+        }
+    }
+}

@@ -1,0 +1,85 @@
+/// Credentials from the ECS/EKS container endpoint and the EC2 metadata service.
+namespace sm
+
+priv fn json_creds(text: str, via: str) -> Option<Creds> {
+    let v = (try std.json.Value.parse(text)).ok() ?? return .None
+    .Some(Creds {
+        access_key: get_str(v, "AccessKeyId") ?? return .None,
+        secret_key: get_str(v, "SecretAccessKey") ?? return .None,
+        token: .Some(get_str(v, "Token") ?? return .None),
+        via: via.clone(),
+    })
+}
+
+/// Cleartext is only for the hosts AWS defines and loopback, so a token can't be sent elsewhere.
+pub fn container_url_allowed(url: str) -> bool {
+    if url_scheme(url) == "https" { return true }
+    if url_scheme(url) != "http" { return false }
+    let host = url_host(url)
+    if host.contains("@") { return false }
+    let name: str = if host.starts_with("[") { host.clone() } else { host[0..host.find(":") ?? host.len()].clone() }
+    if name == "localhost" || name == "169.254.170.2" || name == "169.254.170.23" || name == "[fd00:ec2::23]" || name == "[::1]" { return true }
+    match http.parse_ip(name) {
+        .Some(http.Ip.V4 { addr }) => addr >> 24 == 127,
+        _ => false,
+    }
+}
+
+pub fn container_creds() -> Option<Creds> needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Error } {
+    let url = if std.sys.Env.var("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") is .Some(rel) { "http://169.254.170.2$rel" }
+        else { std.sys.Env.var("AWS_CONTAINER_CREDENTIALS_FULL_URI") ?? return .None }
+    if !container_url_allowed(url) { fail err("the container credentials URL is not an allowed host") }
+    let headers: Vec<(str, str)> = [("accept", "application/json")]
+    let auth: Option<str> = std.sys.Env.var("AWS_CONTAINER_AUTHORIZATION_TOKEN")
+    if std.sys.Env.var("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE") is .Some(path) {
+        auth = .Some(std.sys.Fs.read_text(path) ?? fail err("cannot read AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"))
+    }
+    if auth is .Some(token) { headers.push(("authorization", token.clone())) }
+    let problem = ""
+    for i in 0..3 {
+        if i > 0 { std.sys.Clock.sleep(std.time.seconds(1)) }
+        match (try send_once(.Get, url, headers, "", 2_000)) {
+            .Ok(r) => {
+                if r.status == 200 && json_creds(r.body, "container-role") is .Some(c) { return .Some(c) }
+                problem = "HTTP ${r.status}"
+            },
+            .Err(e) => { problem = e.msg.clone() },
+        }
+    }
+    fail err("container credentials failed: $problem")
+}
+
+/// EC2 instance role, IMDSv2 first. `.None` off EC2: this is the end of the chain.
+pub fn instance_creds(profile: Map<str, str>) -> Option<Creds> needs { http.Client, std.sys.Env } {
+    let setting = (std.sys.Env.var_non_empty("AWS_EC2_METADATA_DISABLED") ?? "")
+    if std.text.ascii_lower_str(setting) == "true" { return .None }
+    let base = std.sys.Env.var_non_empty("AWS_EC2_METADATA_SERVICE_ENDPOINT")
+        ?? (profile.get_cloned("ec2_metadata_service_endpoint") ?? "http://169.254.169.254")
+    if base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    let secs = std.sys.Env.var_non_empty("AWS_METADATA_SERVICE_TIMEOUT") ?? (profile.get_cloned("metadata_service_timeout") ?? "1")
+    let ms = std.num.clamp((std.num.parse_u64(secs) ?? 1) * 1000, 1000, 60_000)
+    let tries = std.num.clamp(std.num.parse_u64(std.sys.Env.var_non_empty("AWS_METADATA_SERVICE_NUM_ATTEMPTS")
+        ?? (profile.get_cloned("metadata_service_num_attempts") ?? "1")) ?? 1, 1, 10)
+    let v1_off = std.text.ascii_lower_str(std.sys.Env.var_non_empty("AWS_EC2_METADATA_V1_DISABLED")
+        ?? (profile.get_cloned("ec2_metadata_v1_disabled") ?? "")) == "true"
+    let headers: Vec<(str, str)> = []
+    match imds(.Put, "$base/latest/api/token", [("x-aws-ec2-metadata-token-ttl-seconds", "21600")], ms, tries) {
+        .Some(r) if r.status == 200 => headers.push(("x-aws-ec2-metadata-token", r.body.clone())),
+        // Only these answers mean an endpoint that predates IMDSv2.
+        .Some(r) if (r.status == 403 || r.status == 404 || r.status == 405) && !v1_off => (),
+        _ => return .None,
+    }
+    let root = "$base/latest/meta-data/iam/security-credentials/"
+    let role = imds(.Get, root, headers, ms, tries) ?? return .None
+    if role.status != 200 || role.body.is_empty() { return .None }
+    let got = imds(.Get, "$root${role.body.trim()}", headers, ms, tries) ?? return .None
+    if got.status != 200 { return .None }
+    json_creds(got.body, "iam-role")
+}
+
+priv fn imds(method: http.Method, url: str, headers: Vec<(str, str)>, ms: u64, tries: u64) -> Option<Reply> needs { http.Client } {
+    for _ in 0..tries {
+        if (try send_once(method, url, headers, "", ms)) is .Ok(r) && r.status < 500 { return .Some(r.clone()) }
+    }
+    .None
+}

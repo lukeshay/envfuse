@@ -1,0 +1,85 @@
+namespace sm
+
+priv fn vars_of(pairs: Vec<(str, VarType, str)>) -> Map<str, Var> fails { Error } {
+    let out: Map<str, Var> = Map.new()
+    for p in pairs { out.insert(p.0.clone(), Var.parse(p.0, p.1, p.2)?) }
+    out
+}
+
+test "render fills vars and unescapes braces" {
+    let v = vars_of([("stage", .String, "dev"), ("n", .Number, "1.50")])?
+    assert render("/a/{stage}/{n}", v)? == "/a/dev/1.50"
+    assert render("{{\"a\":\"{stage}\"}}", v)? == "{\"a\":\"dev\"}"
+    assert render("héllo", v)? == "héllo"
+}
+
+test "render refuses unknown and unbalanced" {
+    let v = vars_of([("stage", .String, "dev")])?
+    for bad in ["{nope}", "{stage", "stage}", "{}"] {
+        assert (try render(bad, v)).is_err()
+    }
+}
+
+test "render_bool negates and needs a boolean" {
+    let v = vars_of([("ci", .Boolean, "1"), ("s", .String, "true")])?
+    assert render_bool("{ci}", v)?
+    assert !render_bool("{!ci}", v)?
+    assert (try render_bool("{s}", v)).is_err()
+    assert (try render_bool("true", v)).is_err()
+}
+
+test "var types are checked" {
+    assert Var.parse("b", .Boolean, "FALSE")?.text == "false"
+    assert (try Var.parse("b", .Boolean, "yes")).is_err()
+    assert (try Var.parse("n", .Number, "0x10")).is_err()
+}
+
+test "signature matches botocore" {
+    // From botocore 1.45.7, SigV4Auth with a frozen clock.
+    let c = Creds { access_key: "AKIDEXAMPLE", secret_key: "SECRET", token: .None, via: "env" }
+    let h = sign_post(c, "us-west-2", "ssm", "ssm.us-west-2.amazonaws.com", [
+        ("content-type", "application/x-amz-json-1.1"),
+        ("x-amz-target", "AmazonSSM.GetParameters"),
+    ], "{\"Names\": [\"/a/b\"], \"WithDecryption\": true}", "20261223T052434Z")
+    assert h[h.len() - 1].1 == "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261223/us-west-2/ssm/aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-target, Signature=3cd5df855ca79ecc30d3534d847482f396eaadeff89c06e446e61b6c9cbfd513"
+}
+
+test "endpoints follow the region's partition" {
+    assert Service.Ssm.default_url("us-west-2") == "https://ssm.us-west-2.amazonaws.com"
+    assert Service.Sts.default_url("cn-north-1") == "https://sts.cn-north-1.amazonaws.com.cn"
+    assert Service.Sso.default_url("eusc-de-east-1") == "https://portal.sso.eusc-de-east-1.amazonaws.eu"
+    assert Service.Signin.default_url("us-east-1") == "https://us-east-1.signin.aws.amazon.com"
+    assert Service.Signin.default_url("us-gov-west-1") == "https://us-gov-west-1.signin.amazonaws-us-gov.com"
+}
+
+test "a region can't redirect a request" {
+    for bad in ["", "evil.com/", "us-west-2@x", "US-WEST-2"] { assert (try check_region(bad)).is_err() }
+    check_region("us-gov-west-1")?
+}
+
+test "container credentials only go to allowed hosts" {
+    for ok in ["https://any.example/x", "http://localhost:1/x", "http://127.0.0.9/x", "http://169.254.170.2/v2", "http://169.254.170.23/v1"] {
+        assert container_url_allowed(ok)
+    }
+    for bad in ["http://evil.example/", "http://127.0.0.1@evil.example/", "http://localhost.evil.example/", "http://127.evil.example/", "ftp://localhost/", "localhost/x"] {
+        assert !container_url_allowed(bad)
+    }
+}
+
+test "shell_words splits like a shell" {
+    assert shell_words("a  'b c' \"d \\\"e\" f\\ g ''")? == ["a", "b c", "d \"e", "f g", ""]
+    assert (try shell_words("a 'b")).is_err()
+}
+
+test "xml_text unescapes once" {
+    assert xml_text("<A><B>x&amp;lt;y</B></A>", "B") == .Some("x&lt;y")
+    assert xml_text("<A/>", "B") == .None
+}
+
+test "arguments stop at the command" {
+    let a = parse_args(["--var", "stage=a=b", "--profile=p", "sst", "--var", "x"])?
+    assert a.vars.get_cloned("stage") == .Some("a=b")
+    assert a.profile == .Some("p")
+    assert a.command == ["sst", "--var", "x"]
+    assert (try parse_args(["--stage", "dev"])).is_err()
+}

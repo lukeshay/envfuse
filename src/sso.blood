@@ -1,0 +1,99 @@
+/// IAM Identity Center (`aws sso login`) credentials.
+namespace sm
+
+pub struct SsoConfig {
+    pub start_url: str
+    pub area: str
+    pub role: str
+    pub account: str
+    /// The `sso-session` name; `.None` for legacy profiles.
+    pub session: Option<str>
+}
+
+/// `.None` when the profile doesn't use SSO.
+pub fn sso_config(p: Profiles, profile: str) -> Option<SsoConfig> fails { Error } {
+    let own = p.merged.get_cloned(profile) ?? return .None
+    if !own.contains("sso_role_name") && !own.contains("sso_account_id") { return .None }
+    let session = own.get_cloned("sso_session")
+    if session is .Some(name) {
+        let shared = p.sso_sessions.get_cloned(name) ?? fail err("sso-session \"$name\" does not exist")
+        for k in shared.keys_view() {
+            let v = shared.get_cloned(k) ?? ""
+            if (own.get_cloned(k) ?? v.clone()) != v { fail err("$k differs between profile \"$profile\" and sso-session \"$name\"") }
+            own.insert(k.clone(), v)
+        }
+    }
+    let missing: Vec<str> = []
+    for k in ["sso_start_url", "sso_region", "sso_role_name", "sso_account_id"] {
+        if !own.contains(k) { missing.push(k.clone()) }
+    }
+    if missing.len() > 0 { fail err("profile \"$profile\" uses SSO but is missing ${std.text.join(missing, ", ")}") }
+    .Some(SsoConfig {
+        start_url: own.get_cloned("sso_start_url") ?? "",
+        area: own.get_cloned("sso_region") ?? "",
+        role: own.get_cloned("sso_role_name") ?? "",
+        account: own.get_cloned("sso_account_id") ?? "",
+        session,
+    })
+}
+
+/// Refresh once less than this many seconds remain, as botocore does.
+priv const SSO_REFRESH_WINDOW: i64 = 900
+
+pub fn sso_creds(c: SsoConfig, home: str, profile: str) -> Creds needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Error } {
+    let login = "run: aws sso login --profile $profile"
+    let id = c.session ?? c.start_url.clone()
+    let path = "$home/.aws/sso/cache/${std.enc.hex_str(std.crypto.sha1(std.bytes.of_str(id)))}.json"
+    let cached = read_json(path)? ?? fail err("not signed in to SSO; $login")
+    let token = get_str(cached, "accessToken") ?? fail err("the cached SSO token is unusable; $login")
+    let left = seconds_left(get_str(cached, "expiresAt") ?? "")?
+    if c.session.is_some() && left < SSO_REFRESH_WINDOW {
+        if refresh_sso(c, path, cached)? is .Some(fresh) { token = fresh; left = 1 }
+    }
+    if left <= 0 { fail err("the SSO session has expired; $login") }
+    let url = "${endpoint(.Sso, c.area)?}/federation/credentials?role_name="
+    std.url.encode_component(mut url, c.role)
+    url.push("&account_id=")
+    std.url.encode_component(mut url, c.account)
+    let r = call(.Get, url, [("x-amz-sso_bearer_token", token)], "")?
+    if r.status == 401 { fail err("the SSO session is no longer valid; $login") }
+    if r.status != 200 { fail err("SSO GetRoleCredentials failed: ${aws_problem(r)}") }
+    let v = std.json.Value.parse(r.body) ?? fail err("SSO returned an unreadable response")
+    let rc = v.get_view("roleCredentials") ?? fail err("SSO returned no credentials")
+    Creds {
+        access_key: get_str(rc, "accessKeyId") ?? fail err("SSO returned no credentials"),
+        secret_key: get_str(rc, "secretAccessKey") ?? fail err("SSO returned no credentials"),
+        token: get_str(rc, "sessionToken"),
+        via: "sso",
+    }
+}
+
+/// A new access token, saved for the other AWS tools. `.None` when it can't be refreshed: the cached
+/// one may still have time left.
+priv fn refresh_sso(c: SsoConfig, path: str, cached: std.json.Value) -> Option<str> needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Error } {
+    let refresh = get_str(cached, "refreshToken") ?? return .None
+    let client = get_str(cached, "clientId") ?? return .None
+    let secret = get_str(cached, "clientSecret") ?? return .None
+    let until = get_str(cached, "registrationExpiresAt") ?? return .None
+    if seconds_left(until)? <= 0 { return .None }
+    let body = std.json.object()
+    body.push("clientId", json_str(client))
+    body.push("clientSecret", json_str(secret))
+    body.push("grantType", json_str("refresh_token"))
+    body.push("refreshToken", json_str(refresh))
+    let url = "${endpoint(.Oidc, c.area)?}/token"
+    let r = (try call(.Post, url, [("content-type", "application/json")], body.finish().encode())).ok() ?? return .None
+    if r.status != 200 { return .None }
+    let v = (try std.json.Value.parse(r.body)).ok() ?? return .None
+    let token = get_str(v, "accessToken") ?? return .None
+    let life = v.get_view("expiresIn") ?? return .None
+    let fields: Vec<(str, std.json.Value)> = [
+        ("accessToken", json_str(token)),
+        ("expiresAt", json_str(stamp_in(life.as_i64() ?? 0))),
+    ]
+    if get_str(v, "refreshToken") is .Some(next) { fields.push(("refreshToken", json_str(next))) }
+    try { write_private(path, with_fields(cached, fields).encode())? } catch {
+        std.sys.IoError { .. } => fail err("refreshed the SSO token but could not save it to $path"),
+    }
+    .Some(token)
+}

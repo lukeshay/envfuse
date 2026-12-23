@@ -1,0 +1,83 @@
+/// AWS config and credentials files, read the way botocore's `RawConfigParser` reads them: `=` or
+/// `:` separates, keys are case-insensitive, `#` and `;` start whole-line comments, and an indented
+/// line continues the option above it.
+namespace sm
+
+pub fn parse_ini(text: str) -> Map<str, Map<str, str>> fails { Error } {
+    let out: Map<str, Map<str, str>> = Map.new()
+    let name = ""
+    let cur: Map<str, str> = Map.new()
+    let open = false
+    let last = false
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") { continue }
+        let indented = raw.byte(0) == ' ' || raw.byte(0) == '\t'
+        // Nested settings, such as those under `s3 =`, never hold credentials.
+        if indented && last { continue }
+        if line.starts_with("[") {
+            let end = line.find("]") ?? fail err("bad section header")
+            if open { merge_section(mut out, name, cur) }
+            name = line[1..end].clone()
+            cur = Map.new()
+            open = true
+            last = false
+            continue
+        }
+        if !open { fail err("setting outside a section") }
+        let eq = line.find("=") ?? line.len()
+        let colon = line.find(":") ?? line.len()
+        let cut = std.num.min(eq, colon)
+        if cut == line.len() { fail err("line without = in [$name]") }
+        let key = std.text.ascii_lower_str(line[0..cut].trim())
+        cur.insert(key, line[cut + 1..].trim())
+        last = true
+    }
+    if open { merge_section(mut out, name, cur) }
+    out
+}
+
+priv fn merge_section(mut out: Map<str, Map<str, str>>, name: str, cur: Map<str, str>) {
+    let all: Map<str, str> = out.get_cloned(name) ?? Map.new()
+    for k in cur.keys_view() { if cur.get_view(k) is .Some(v) { all.insert(k.clone(), v.to_owned()) } }
+    out.insert(name.clone(), all)
+}
+
+pub struct Profiles {
+    /// Config-file settings with the credentials file's laid over them.
+    pub merged: Map<str, Map<str, str>>
+    pub config: Map<str, Map<str, str>>
+    pub shared: Map<str, Map<str, str>>
+    pub sso_sessions: Map<str, Map<str, str>>
+}
+
+/// The name in `[kind name]`, with optional quotes.
+priv fn section_name(header: str, kind: str) -> Option<str> {
+    if !header.starts_with(kind) { return .None }
+    let rest: str = header[kind.len()..]
+    if rest.is_empty() || (rest.byte(0) != ' ' && rest.byte(0) != '\t') { return .None }
+    let t = rest.trim()
+    if t.len() >= 2 && (t.starts_with("\"") && t.ends_with("\"") || t.starts_with("'") && t.ends_with("'")) {
+        return .Some(t[1..t.len() - 1].clone())
+    }
+    if t.is_empty() || t.contains(" ") { .None } else { .Some(t) }
+}
+
+pub fn build_profiles(config: Map<str, Map<str, str>>, shared: Map<str, Map<str, str>>) -> Profiles {
+    let p = Profiles { merged: Map.new(), config: Map.new(), shared: shared.clone(), sso_sessions: Map.new() }
+    for header in config.keys_view() {
+        let body: Map<str, str> = config.get_cloned(header) ?? Map.new()
+        if header == "default" {
+            p.config.insert("default", body)
+        } else if section_name(header, "profile") is .Some(name) {
+            p.config.insert(name.clone(), body)
+        } else if section_name(header, "sso-session") is .Some(name) {
+            p.sso_sessions.insert(name.clone(), body)
+        }
+    }
+    p.merged = p.config.clone()
+    for name in shared.keys_view() {
+        if shared.get_view(name) is .Some(body) { merge_section(mut p.merged, name, body) }
+    }
+    p
+}

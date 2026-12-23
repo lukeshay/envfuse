@@ -1,0 +1,22 @@
+{
+  "vars": {
+    "stage": {
+      "type": "string",
+      "from": [{ "env": "SST_STAGE" }, { "file": ".sst/stage" }, { "env": "USER" }]
+    },
+    "ci": {
+      "type": "boolean",
+      "from": [{ "env": "CI" }, { "value": false }]
+    }
+  },
+  "defaults": { "ssm": { "region": "us-west-2" } },
+  "env": {
+    "AWS_REGION": { "default": "us-west-2" },
+    "STRIPE_API_KEY": { "from": "ssm:///donations/{stage}/ci/STRIPE_API_KEY", "optional": "{!ci}" },
+    "CLOUDFLARE_API_TOKEN": { "from": "ssm:///donations/{stage}/ci/CLOUDFLARE_API_TOKEN", "optional": "{!ci}" },
+    "PLANETSCALE_SERVICE_TOKEN_ID": { "from": "ssm:///donations/{stage}/ci/PLANETSCALE_SERVICE_TOKEN_ID", "optional": "{!ci}" },
+    "PLANETSCALE_SERVICE_TOKEN": { "from": "ssm:///donations/{stage}/ci/PLANETSCALE_SERVICE_TOKEN", "optional": "{!ci}" },
+    "GRAFANA_CLOUD_ACCESS_POLICY_TOKEN": { "from": "ssm:///donations/{stage}/ci/GRAFANA_CLOUD_ACCESS_POLICY_TOKEN", "optional": "{!ci}" },
+    "GITHUB_TOKEN": { "from": "ssm:///donations/{stage}/ci/GITHUB_TOKEN", "optional": "{!ci}" }
+  }
+}

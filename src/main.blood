@@ -1,0 +1,113 @@
+/// secret-manager: load secrets into environment variables, then become another command.
+namespace sm
+
+const USAGE: str = """
+Usage: secret-manager [options] -- <command> [args...]
+
+Loads the variables in secret-manager.json, then runs the command with them.
+
+Options:
+  -c, --config <path>    Config file (default: secret-manager.json here or in a parent folder)
+      --var <name=value> Set a var declared in the config; repeatable
+      --profile <name>   AWS profile
+  -h, --help             Show this help
+      --version          Show the version
+"""
+
+pub struct Args {
+    pub config: Option<str>
+    pub profile: Option<str>
+    pub vars: Map<str, str>
+    pub command: Vec<str>
+    pub help: bool = false
+    pub version: bool = false
+}
+
+pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
+    let out = Args { config: .None, profile: .None, vars: Map.new(), command: [] }
+    let i: u64 = 0
+    while i < argv.len() {
+        let word: str = argv[i].clone()
+        i += 1
+        if word == "--" { break }
+        if !word.starts_with("-") { i -= 1; break }
+        if word == "-h" || word == "--help" { out.help = true; continue }
+        if word == "--version" { out.version = true; continue }
+        let flag = word.clone()
+        let value: Option<str> = .None
+        if word.starts_with("--") {
+            if (try word.find("=")).ok() is .Some(at) {
+                flag = word[0..at].clone()
+                value = .Some(word[at + 1..].clone())
+            }
+        }
+        if flag != "-c" && flag != "--config" && flag != "--var" && flag != "--profile" { fail err("unknown option $flag") }
+        if value.is_none() {
+            if i >= argv.len() { fail err("$flag needs a value") }
+            value = .Some(argv[i].clone())
+            i += 1
+        }
+        let v = value ?? ""
+        if flag == "--var" {
+            let at = v.find("=") ?? fail err("--var needs name=value")
+            out.vars.insert(v[0..at].clone(), v[at + 1..].clone())
+        } else if flag == "--profile" {
+            out.profile = .Some(v)
+        } else {
+            out.config = .Some(v)
+        }
+    }
+    while i < argv.len() { out.command.push(argv[i].clone()); i += 1 }
+    out
+}
+
+priv const CONFIG_NAME: str = "secret-manager.json"
+
+priv fn find_config() -> str needs { std.sys.Fs } fails { Error } {
+    let dir = std.sys.Fs.resolve(".") ?? fail err("cannot read the current folder")
+    loop {
+        let path = std.path.join(dir, CONFIG_NAME)
+        if std.sys.Fs.exists(path) ?? false { return path }
+        let up = std.path.parent(dir) ?? ""
+        if up.is_empty() || up == dir { fail err("no $CONFIG_NAME here or in a parent folder") }
+        dir = up
+    }
+}
+
+/// Everything up to the `exec`: the variables to add.
+pub fn load(a: Args) -> Vec<(str, str)> needs { Host } fails { Error } {
+    let path = a.config.clone() ?? find_config()?
+    let text = std.sys.Fs.read_text(path) ?? fail err("cannot read $path")
+    try {
+        let conf = Config.parse(text)?
+        let vars = resolve_vars(conf.vars, a.vars, std.path.parent(path) ?? ".")?
+        let wants = plan(conf.env, vars)?
+        settle(wants, fetch(wants, a.profile, conf.ssm_region)?)?
+    } catch { Error { msg } => fail err("$path: $msg") }
+}
+
+priv fn run() -> u8 needs { Host, std.sys.ProcSys } fails { Error } {
+    let a = parse_args(std.os.args())?
+    if a.help { std.sys.Stdio.write_out("$USAGE\n") ?? (); return 0 }
+    if a.version { std.sys.Stdio.write_out("secret-manager 0.1.0\n") ?? (); return 0 }
+    if a.command.is_empty() { fail err("no command given; see secret-manager --help") }
+    let added = load(a)?
+    let env = std.sys.Env.snapshot()
+    for v in added {
+        env = env.set(v.0, v.1) ?? fail err("the value of ${v.0} can't be an environment variable")
+    }
+    let name = a.command[0].clone()
+    let program = std.sys.which(name, .BinaryOnly) ?? {
+        std.sys.Stdio.eprintln("secret-manager: command not found: $name")
+        return 127
+    }
+    std.sys.exec_replace(program, a.command, env) ?? ()
+    std.sys.Stdio.eprintln("secret-manager: cannot run $program")
+    126
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.ProcSys, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        try { run()? } catch { Error { msg } => { std.sys.Stdio.eprintln("secret-manager: $msg"); 1 } }
+    }
+}

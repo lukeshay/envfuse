@@ -1,0 +1,124 @@
+/// `aws login` (console sign-in) credentials, refreshed with a DPoP-bound token.
+namespace sm
+
+priv const LOGIN_REFRESH_WINDOW: i64 = 300
+
+pub fn login_creds(session: str, home: str, area: str, profile: str) -> Creds
+    needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error }
+{
+    let again = "run: aws login --profile $profile"
+    let dir = if std.sys.Env.var_non_empty("AWS_LOGIN_CACHE_DIRECTORY") is .Some(d) { expand_home(d, home) } else { "$home/.aws/login/cache" }
+    let path = "$dir/${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(session)))}.json"
+    let cached = read_json(path)? ?? fail err("not signed in with aws login; $again")
+    let access = cached.get_view("accessToken") ?? fail err("the cached login is unusable; $again")
+    let left = seconds_left(get_str(access, "expiresAt") ?? "")?
+    if left > LOGIN_REFRESH_WINDOW { return login_access(access, again)? }
+    match move (try refresh_login(cached, path, area, again)) {
+        .Ok(c) => c,
+        // A failed refresh only matters once the cached credentials have run out.
+        .Err(e) => if left > 0 { login_access(access, again)? } else { fail e.clone() },
+    }
+}
+
+priv fn login_access(access: std.json.Value, again: str) -> Creds fails { Error } {
+    Creds {
+        access_key: get_str(access, "accessKeyId") ?? fail err("the cached login is unusable; $again"),
+        secret_key: get_str(access, "secretAccessKey") ?? fail err("the cached login is unusable; $again"),
+        token: get_str(access, "sessionToken"),
+        via: "login",
+    }
+}
+
+priv fn refresh_login(cached: std.json.Value, path: str, area: str, again: str) -> Creds
+    needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error }
+{
+    let bad = "the cached login is unusable; $again"
+    let key = ec_scalar(get_str(cached, "dpopKey") ?? fail err(bad)) ?? fail err(bad)
+    let body = std.json.object()
+    body.push("clientId", json_str(get_str(cached, "clientId") ?? fail err(bad)))
+    body.push("grantType", json_str("refresh_token"))
+    body.push("refreshToken", json_str(get_str(cached, "refreshToken") ?? fail err(bad)))
+    let url = "${endpoint(.Signin, get_str(cached, "signInRegion") ?? area.clone())?}/v1/token"
+    let id = std.Uuid.v4() ?? fail err("no system randomness")
+    let proof = dpop(key, url, std.sys.Clock.wall().ns / 1_000_000_000, id.text())
+    // One attempt per proof: the server may treat a repeated `jti` as a replay.
+    let r = send_once(.Post, url, [("content-type", "application/json"), ("dpop", proof)], body.finish().encode(), 10_000)?
+    if r.status != 200 { fail err("could not refresh the aws login session (${aws_problem(r)}); $again") }
+    let v = std.json.Value.parse(r.body) ?? fail err("aws login refresh returned an unreadable response")
+    let fresh = v.get_view("accessToken") ?? fail err("aws login refresh returned no credentials")
+    let life = v.get_view("expiresIn") ?? fail err("aws login refresh returned no expiry")
+    let out = login_access(fresh, again)?
+    let old = cached.get_view("accessToken") ?? fail err(bad)
+    let access = with_fields(old.to_owned(), [
+        ("accessKeyId", json_str(out.access_key)),
+        ("secretAccessKey", json_str(out.secret_key)),
+        ("sessionToken", json_str(out.token ?? "")),
+        ("expiresAt", json_str(stamp_in(life.as_i64() ?? 0))),
+    ])
+    let fields: Vec<(str, std.json.Value)> = [("accessToken", access)]
+    if get_str(v, "refreshToken") is .Some(next) { fields.push(("refreshToken", json_str(next))) }
+    try { write_private(path, with_fields(cached, fields).encode())? } catch {
+        std.sys.IoError { .. } => fail err("refreshed the aws login session but could not save it to $path"),
+    }
+    out
+}
+
+/// The P-256 private scalar in a PEM key, SEC1 (`EC PRIVATE KEY`) or PKCS#8 (`PRIVATE KEY`).
+pub fn ec_scalar(pem: str) -> Option<[u8; 32]> {
+    let b64 = ""
+    for line in pem.lines() { if !line.starts_with("-----") { b64.push(line.trim()) } }
+    let der = (try std.enc.base64_decode_vec(std.bytes.of_str(b64), .Standard)).ok() ?? return .None
+    try { .Some(scalar_of_der(der, true)?) } catch { tls.BadDer { .. } => .None }
+}
+
+priv fn scalar_of_der(der: [u8], outer: bool) -> [u8; 32] fails { tls.BadDer } {
+    let top = tls.DerReader.new(der)
+    let seq = top.expect(der, 0x30)?
+    let r = top.enter(seq)?
+    let version = tls.der_u64(der, r.next(der)?)?
+    if version == 0 && outer {
+        r.next(der)?
+        let inner = r.expect(der, 0x04)?
+        return scalar_of_der(der_body(der, inner), false)?
+    }
+    let item = r.expect(der, 0x04)?
+    let raw = der_body(der, item)
+    if raw.len != 32 { fail tls.BadDer { at: item.whole.off.to_u64() } }
+    let d: [u8; 32] = [0; 32]
+    for i in 0..32 { d[i] = raw[i] }
+    if !tls.p256_scalar_valid(d) { fail tls.BadDer { at: item.whole.off.to_u64() } }
+    d
+}
+
+priv fn der_body(der: [u8], item: tls.DerItem) -> [u8] from { der } {
+    let at = item.body.off.to_u64()
+    der[at..at + item.body.len.to_u64()]
+}
+
+priv fn b64url(bytes: [u8]) -> str { std.enc.base64_str(bytes, .UrlNoPad) }
+
+/// An ES256 DPoP proof (RFC 9449) for a POST to `url`.
+pub fn dpop(key: [u8; 32], url: str, now: i64, jti: str) -> str {
+    let point: [u8; 65] = [0; 65]
+    tls.p256_public_into(key, mut point)
+    let x = b64url(point[1..33])
+    let y = b64url(point[33..65])
+    let head = "{\"typ\":\"dpop+jwt\",\"alg\":\"ES256\",\"jwk\":{\"kty\":\"EC\",\"x\":\"$x\",\"y\":\"$y\",\"crv\":\"P-256\"}}"
+    let claims = "{\"htm\":\"POST\",\"htu\":${json_str(url).encode()},\"iat\":$now,\"jti\":\"$jti\"}"
+    let input = "${b64url(std.bytes.of_str(head))}.${b64url(std.bytes.of_str(claims))}"
+    let der = tls.ecdsa_p256_sign(key, std.crypto.sha256(std.bytes.of_str(input)))
+    "$input.${b64url(raw_signature(der))}"
+}
+
+/// `r || s`, 32 bytes each, from the DER the signer returns (lengths there are always one byte).
+priv fn raw_signature(der: [u8]) -> [u8; 64] {
+    let out: [u8; 64] = [0; 64]
+    let at: u64 = 2
+    for half in 0..2 {
+        let len = der[at + 1].to_u64()
+        let end = at + 2 + len
+        for i in 0..std.num.min(len, 32) { out[half * 32 + 31 - i] = der[end - 1 - i] }
+        at = end
+    }
+    out
+}
