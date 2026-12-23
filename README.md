@@ -233,7 +233,7 @@ The action installs the version you pin it to. Set its `version` input to instal
 
 ## Development
 
-You need [Blood](https://blood-lang.org) 0.0.19 and Clang 16 or newer.
+You need [Blood](https://blood-lang.org) 0.0.20 and Clang 16 or newer.
 
 ```sh
 blood pkg fetch

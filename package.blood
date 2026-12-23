@@ -2,7 +2,7 @@ Package {
     name: "envfuse"
     version: "0.1.0"
     entry: "envfuse.main"
-    toolchain: "0.0.19"
+    toolchain: "0.0.20"
     src: "src"
     // For `execve`, through std.
     ffi: Ffi {}
