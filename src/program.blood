@@ -3,6 +3,14 @@ namespace envfuse
 
 pub fn on_windows() -> bool { std.os.target() is .Windows }
 
+/// `std.path.join` and `std.path.parent` only know `/`; these follow the platform.
+pub fn join_path(base: str, child: str) -> str { std.path.join_in(std.path.host_flavor(), base, child) }
+
+pub fn parent_folder(path: str) -> Option<str> {
+    let up: Option<str> = try std.path.parent_in(std.path.host_flavor(), path)
+    up
+}
+
 /// Runs `argv` with `env`. On Unix the program replaces this process, so this only returns on
 /// failure. Windows can't do that: there it runs as a child, and its exit code comes back.
 pub fn run_program(argv: Vec<str>, env: std.sys.EnvMap) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio } {

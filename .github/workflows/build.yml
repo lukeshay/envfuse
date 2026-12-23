@@ -82,7 +82,8 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q clang-18 llvm-18
           llvm-link-18 out/*.ll -o one.bc
-          clang-18 $(sed -n 's/^cflags: //p' out/MANIFEST.txt) -c one.bc -o one.o
+          read -ra cflags <<< "$(sed -n 's/^cflags: //p' out/MANIFEST.txt)"
+          clang-18 "${cflags[@]}" -c one.bc -o one.o
           rm out/* && mv one.o out/
       - uses: actions/upload-artifact@v7
         with:

@@ -180,7 +180,7 @@ pub fn resolve_vars(decls: Vec<VarDecl>, given: Map<str, str>, dir: str) -> Map<
             if found.is_some() { break }
             found = match s {
                 .Env(name) => std.sys.Env.var_non_empty(name),
-                .File(path) => read_var_file(std.path.join(dir, path))?,
+                .File(path) => read_var_file(join_path(dir, path))?,
                 .Value(text) => .Some(text.clone()),
             }
         }

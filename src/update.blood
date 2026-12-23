@@ -49,7 +49,7 @@ priv fn latest_version(max_seconds: str) -> str needs { std.sys.Env, std.sys.Pro
 /// envfuse's own cache folder, created if needed.
 priv fn cache_folder() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     let cache = std.sys.cache_dir() ?? return .None
-    let own = std.path.join(cache, "envfuse")
+    let own = join_path(cache, "envfuse")
     std.sys.Fs.create_dir(cache) ?? ()
     std.sys.Fs.create_dir(own) ?? ()
     .Some(own)
@@ -58,7 +58,7 @@ priv fn cache_folder() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 /// The latest version, asked for at most once a day. A failed check waits a day too, so being
 /// offline doesn't slow every command down.
 priv fn cached_latest() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
-    let path = std.path.join(cache_folder() ?? return .None, "latest-version")
+    let path = join_path(cache_folder() ?? return .None, "latest-version")
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     let known = ""
     let saved: Option<str> = try std.sys.Fs.read_text(path)
@@ -93,8 +93,8 @@ pub fn update() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
     }
     let started = std.sys.Process.self_path() ?? fail err("can't tell where envfuse is installed")
     let path = std.sys.Fs.resolve(started) ?? fail err("can't tell where envfuse is installed")
-    let dir = std.path.parent(path) ?? "/"
-    if path != std.path.join(dir, if on_windows() { "envfuse.exe" } else { "envfuse" }) {
+    let dir = parent_folder(path) ?? "/"
+    if path != join_path(dir, if on_windows() { "envfuse.exe" } else { "envfuse" }) {
         fail err("$path isn't named envfuse, so it can't be updated in place")
     }
     let from = "${releases_url()}/download/v$latest"
@@ -116,7 +116,7 @@ priv fn unix_installer(from: str) -> std.sys.Command needs { std.sys.Process } f
 
 /// PowerShell needs its script in a file.
 priv fn windows_installer(from: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
-    let path = std.path.join(cache_folder() ?? fail err("no folder to download to"), "install.ps1")
+    let path = join_path(cache_folder() ?? fail err("no folder to download to"), "install.ps1")
     curl(["-fsSL", "--retry", "3", "-o", path.clone(), "$from/install.ps1"])?
     let cmd = std.sys.command("powershell")
     for a in ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path] { std.sys.arg(mut cmd, a) }

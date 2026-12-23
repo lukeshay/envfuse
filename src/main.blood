@@ -75,9 +75,9 @@ priv const CONFIG_NAME: str = "envfuse.json"
 priv fn find_config() -> str needs { std.sys.Fs } fails { Error } {
     let dir = std.sys.Fs.resolve(".") ?? fail err("cannot read the current folder")
     loop {
-        let path = std.path.join(dir, CONFIG_NAME)
+        let path = join_path(dir, CONFIG_NAME)
         if std.sys.Fs.exists(path) ?? false { return path }
-        let up = std.path.parent(dir) ?? ""
+        let up = parent_folder(dir) ?? ""
         if up.is_empty() || up == dir { fail err("no $CONFIG_NAME here or in a parent folder") }
         dir = up
     }
@@ -89,7 +89,7 @@ pub fn load(a: Args) -> Vec<(str, str)> needs { Host } fails { Error } {
     let text = std.sys.Fs.read_text(path) ?? fail err("cannot read $path")
     try {
         let conf = Config.parse(text)?
-        let vars = resolve_vars(conf.vars, a.vars, std.path.parent(path) ?? ".")?
+        let vars = resolve_vars(conf.vars, a.vars, parent_folder(path) ?? ".")?
         let wants = plan(conf.env, vars)?
         settle(wants, fetch(wants, a.profile, conf.ssm_region)?)?
     } catch { Error { msg } => fail err("$path: $msg") }
