@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-blood
       - env:
           TITLE: ${{ github.event.pull_request.title }}
-        run: scripts/release.py check-title -- "$TITLE"
+        run: blood run scripts/release.blood -- check-title "$TITLE"

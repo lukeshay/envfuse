@@ -12,9 +12,6 @@ on:
 permissions:
   contents: read
 
-env:
-  BLOOD_VERSION: 0.0.19
-
 jobs:
   build:
     strategy:
@@ -39,13 +36,9 @@ jobs:
           python-version: "3.13"
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q musl-dev
-      - name: Install Blood
-        run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
-          sh "$RUNNER_TEMP/blood.sh" --version "$BLOOD_VERSION"
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-blood
       - if: inputs.version
-        run: scripts/release.py stamp "$VERSION"
+        run: blood run scripts/release.blood -- stamp "$VERSION"
       - run: blood test
       - run: blood build envfuse.main --target ${{ matrix.target }} -o ./envfuse
       - name: Test the binary

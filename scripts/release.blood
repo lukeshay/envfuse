@@ -1,0 +1,221 @@
+/// Works out the next release from the conventional commits since the last `v*` tag.
+///
+///     blood run scripts/release.blood -- plan [X.Y.Z]        print the next version, or check the given one
+///     blood run scripts/release.blood -- apply X.Y.Z NOTES   update package.blood and CHANGELOG.md, write the notes
+///     blood run scripts/release.blood -- stamp X.Y.Z         put the version in the source, just before a build
+///     blood run scripts/release.blood -- check-title TITLE   fail unless TITLE is a conventional commit
+///
+/// `feat` is a minor bump and a breaking change a major one (a minor one before 1.0). Everything else
+/// is a patch, including commits that don't follow the format. Run it from the repo root.
+namespace release
+
+const REPO_URL: str = "https://github.com/lukeshay/envfuse"
+
+struct Error { msg: str }
+
+@derive(Copy, Eq, Ord)
+struct Version { major: u64, minor: u64, patch: u64 }
+
+struct Subject { kind: str, scope: str, bang: bool, text: str }
+
+struct Commit { sha: str, subject: Subject, breaking: Option<str> }
+
+fn Version.text(v: Version) -> str { "${v.major}.${v.minor}.${v.patch}" }
+
+fn parse_version(s: str) -> Option<Version> {
+    let parts: Vec<u64> = []
+    for p in s.split(".") {
+        for i in 0..p.len() { if p.byte(i) < '0' || p.byte(i) > '9' { return .None } }
+        if p.is_empty() || (p.len() > 1 && p.byte(0) == '0') { return .None }
+        parts.push(std.num.parse_u64(p) ?? return .None)
+    }
+    if parts.len() != 3 { return .None }
+    .Some(Version { major: parts[0], minor: parts[1], patch: parts[2] })
+}
+
+fn need_version(s: str) -> Version fails { Error } {
+    parse_version(s) ?? fail Error { msg: "\"$s\" is not a version like 1.2.3" }
+}
+
+fn git(args: Vec<str>) -> str needs { std.sys.Process } fails { Error } {
+    let cmd = std.sys.command("git")
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    let out = std.sys.Process.run_status(cmd) ?? fail Error { msg: "could not run git" }
+    if !(out.status is std.sys.Exit.Code { code: 0 }) { fail Error { msg: "git failed: ${out.stderr.trim()}" } }
+    out.stdout.clone()
+}
+
+fn last_version() -> Option<Version> needs { std.sys.Process } fails { Error } {
+    let best: Option<Version> = .None
+    for tag in git(["tag", "--merged", "HEAD", "--list", "v*"])?.lines() {
+        let v = parse_version(tag[1..]) ?? continue
+        if best is .Some(b) && b >= v { continue }
+        best = .Some(v)
+    }
+    best
+}
+
+/// `type(scope)!: text`, or `.None` when `s` doesn't follow the format.
+fn parse_subject(s: str) -> Option<Subject> {
+    let at: u64 = 0
+    while at < s.len() && ((s.byte(at) >= 'a' && s.byte(at) <= 'z') || (s.byte(at) >= 'A' && s.byte(at) <= 'Z')) { at += 1 }
+    if at == 0 { return .None }
+    let kind: str = s[0..at].clone()
+    let scope = ""
+    if at < s.len() && s.byte(at) == '(' {
+        let end = s.find_from(")", at) ?? return .None
+        scope = s[at + 1..end].clone()
+        if scope.is_empty() || scope.contains("(") { return .None }
+        at = end + 1
+    }
+    let bang = at < s.len() && s.byte(at) == '!'
+    if bang { at += 1 }
+    let rest: str = s[at..].clone()
+    let text = rest.trim()
+    if !rest.starts_with(": ") || text == ":" { return .None }
+    .Some(Subject { kind, scope, bang, text: text[1..].trim() })
+}
+
+fn breaking_note(body: str) -> Option<str> {
+    for line in body.lines() {
+        if line.starts_with("BREAKING CHANGE: ") || line.starts_with("BREAKING-CHANGE: ") { return .Some(line[17..].trim()) }
+    }
+    .None
+}
+
+/// Newest first, merges left out.
+fn commits(since: Option<Version>) -> Vec<Commit> needs { std.sys.Process } fails { Error } {
+    let range = if since is .Some(v) { "v${v.text()}..HEAD" } else { "HEAD" }
+    let out: Vec<Commit> = []
+    for record in git(["log", "--no-merges", "--format=%H%x1f%s%x1f%b%x1e", range])?.split("\x1e") {
+        let parts: Vec<str> = []
+        for p in record.trim().split("\x1f") { parts.push(p.clone()) }
+        if parts.len() < 3 { continue }
+        let subject = parse_subject(parts[1]) ?? Subject { kind: "", scope: "", bang: false, text: parts[1].clone() }
+        let breaking = breaking_note(parts[2])
+        if breaking.is_none() && subject.bang { breaking = .Some(subject.text.clone()) }
+        out.push(Commit { sha: parts[0].clone(), subject, breaking })
+    }
+    out
+}
+
+/// The text between the quotes that follow `before`, as `(start, end)`.
+fn quoted(path: str, text: str, before: str) -> (u64, u64) fails { Error } {
+    let at = text.find(before) ?? fail Error { msg: "$path: no version found" }
+    let from = at + before.len()
+    (from, text.find_from("\"", from) ?? fail Error { msg: "$path: no version found" })
+}
+
+const MANIFEST: str = "package.blood"
+const MANIFEST_KEY: str = "\n    version: \""
+
+fn read(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.read_text(path) ?? fail Error { msg: "cannot read $path" }
+}
+
+fn write(path: str, text: str) needs { std.sys.Fs } fails { Error } {
+    std.sys.write_text(path, text) ?? fail Error { msg: "cannot write $path" }
+}
+
+fn set_version(path: str, before: str, v: Version) needs { std.sys.Fs } fails { Error } {
+    let text = read(path)?
+    let span = quoted(path, text, before)?
+    write(path, "${text[0..span.0]}${v.text()}${text[span.1..]}")?
+}
+
+fn next_version(since: Option<Version>, found: Vec<Commit>) -> Version needs { std.sys.Fs } fails { Error } {
+    let last = since ?? {
+        let text = read(MANIFEST)?
+        let span = quoted(MANIFEST, text, MANIFEST_KEY)?
+        return need_version(text[span.0..span.1])?
+    }
+    let breaking = false
+    let feature = false
+    for c in found {
+        if c.breaking.is_some() { breaking = true }
+        if std.text.ascii_lower_str(c.subject.kind) == "feat" { feature = true }
+    }
+    if breaking && last.major > 0 { return Version { major: last.major + 1, minor: 0, patch: 0 } }
+    if breaking || feature { return Version { major: last.major, minor: last.minor + 1, patch: 0 } }
+    Version { patch: last.patch + 1, ..last }
+}
+
+fn plan(given: str) -> Version needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let since = last_version()?
+    let found = commits(since)?
+    if found.is_empty() { fail Error { msg: "nothing to release: no commits since the last version" } }
+    if given.is_empty() { return next_version(since, found)? }
+    let v = need_version(given)?
+    if since is .Some(last) && v <= last { fail Error { msg: "$given is not newer than ${last.text()}" } }
+    v
+}
+
+fn section_of(kind: str) -> str {
+    match std.text.ascii_lower_str(kind) {
+        "feat" => "Features",
+        "fix" => "Fixes",
+        "perf" => "Performance",
+        "revert" => "Reverts",
+        "docs" => "Documentation",
+        _ => "Other changes",
+    }
+}
+
+fn render(found: Vec<Commit>) -> str {
+    let out = ""
+    for title in ["Breaking changes", "Features", "Fixes", "Performance", "Reverts", "Documentation", "Other changes"] {
+        let lines = ""
+        for c in found {
+            if title == "Breaking changes" {
+                if c.breaking is .Some(note) { lines.push("- $note\n") }
+            } else if section_of(c.subject.kind) == title {
+                let scope = if c.subject.scope.is_empty() { "" } else { "**${c.subject.scope}:** " }
+                lines.push("- $scope${c.subject.text} ([${c.sha[0..7]}]($REPO_URL/commit/${c.sha}))\n")
+            }
+        }
+        if !lines.is_empty() {
+            if !out.is_empty() { out.push("\n") }
+            out.push("### $title\n\n$lines")
+        }
+    }
+    out
+}
+
+fn apply(v: Version, notes: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    let since = last_version()?
+    let body = render(commits(since)?)
+    set_version(MANIFEST, MANIFEST_KEY, v)?
+    let head = "# Changelog\n"
+    let old = std.sys.Fs.read_text("CHANGELOG.md") ?? head
+    if old.starts_with(head) { old = old[head.len()..].clone() }
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    write("CHANGELOG.md", "$head\n## ${v.text()} (${now[0..10]})\n\n$body$old")?
+    let compare = if since is .Some(last) { "\n[All changes]($REPO_URL/compare/v${last.text()}...v${v.text()})\n" } else { "" }
+    write(notes, "$body$compare")?
+}
+
+const TYPES: str = "feat, fix, perf, revert, docs, style, refactor, test, build, ci, chore"
+
+fn check_title(title: str) fails { Error } {
+    if parse_subject(title) is .Some(s) {
+        for t in TYPES.split(", ") { if t == s.kind { return } }
+    }
+    fail Error { msg: "\"$title\" is not a conventional commit.\nUse `type: text` or `type(scope): text`, with `!` before the colon for a breaking change.\nTypes: $TYPES" }
+}
+
+fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Error } {
+    let first = if args.len() > 1 { args[1].clone() } else { "" }
+    match if args.is_empty() { "" } else { args[0].clone() } {
+        "plan" => std.sys.Stdio.write_out("${plan(first)?.text()}\n") ?? (),
+        "apply" if args.len() == 3 => apply(need_version(first)?, args[2])?,
+        "stamp" => set_version("src/version.blood", "VERSION: str = \"", need_version(first)?)?,
+        "check-title" => check_title(first)?,
+        _ => fail Error { msg: "usage: release plan [X.Y.Z] | apply X.Y.Z NOTES | stamp X.Y.Z | check-title TITLE" },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { run(std.os.args())?; 0 } catch { Error { msg } => { std.sys.Stdio.eprintln(msg); 1 } }
+    }
+}
