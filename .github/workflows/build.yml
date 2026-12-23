@@ -37,6 +37,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q musl-dev
       - uses: ./.github/actions/setup-blood
+      - run: blood pkg fetch
       - if: inputs.version
         run: blood run scripts/release.blood -- stamp "$VERSION"
       - run: blood test

@@ -100,6 +100,7 @@ Not supported: HTTP proxies, IPv6-only endpoints, custom CA bundles (`AWS_CA_BUN
 Needs Blood 0.0.19 and Clang 16+.
 
 ```sh
+blood pkg fetch
 blood test
 blood build envfuse.main -o ./envfuse
 pip install -r test/requirements.txt && python3 test/e2e.py
