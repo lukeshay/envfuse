@@ -43,10 +43,11 @@ jobs:
       - run: blood test
       - run: blood build envfuse.main --target ${{ matrix.target }} -o ./envfuse
       - name: Test the binary
+        timeout-minutes: 5
         run: |
           test "$(./envfuse version)" = "envfuse $VERSION"
           pip install -q -r test/requirements.txt
-          python3 test/e2e.py ./envfuse
+          python3 -u test/e2e.py ./envfuse
       - if: inputs.version
         run: tar -czf envfuse-${{ matrix.name }}.tar.gz envfuse LICENSE README.md
       - if: inputs.version
@@ -107,10 +108,11 @@ jobs:
           ./out/bootstrap.ps1
           Copy-Item out/blood0.exe envfuse.exe
       - name: Test the binary
+        timeout-minutes: 5
         run: |
           test "$(./envfuse version | tr -d '\r')" = "envfuse $VERSION"
           pip install -q -r test/requirements.txt
-          python test/e2e.py ./envfuse
+          python -u test/e2e.py ./envfuse
       - if: inputs.version
         run: 7z a envfuse-windows-x64.zip envfuse.exe LICENSE README.md
       - if: inputs.version

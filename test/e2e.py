@@ -527,11 +527,12 @@ def on_terminal(h, args, env):
     ours, theirs = pty.openpty()
     p = subprocess.Popen([BIN, *args], cwd=h.dir, env=h.env({"ENVFUSE_HOST": URL, **env}), stdout=subprocess.PIPE, stderr=theirs, text=True)
     out, _ = p.communicate(timeout=60)
+    # Read before closing: macOS blocks on closing a terminal that has unread output.
     os.write(theirs, b"\0")
-    os.close(theirs)
     err = b""
     while not err.endswith(b"\0"):
         err += os.read(ours, 65536)
+    os.close(theirs)
     os.close(ours)
     return p.returncode, out, err[:-1].decode()
 
