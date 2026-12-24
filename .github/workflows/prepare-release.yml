@@ -1,0 +1,53 @@
+name: Prepare release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, such as 1.0.0. Leave empty to work it out from the commits.
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency: prepare-release
+
+jobs:
+  pr:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+      BRANCH: release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-blood
+      - name: Update the version and changelog
+        run: |
+          version=$(blood run scripts/release.blood -- plan "$VERSION")
+          blood run scripts/release.blood -- apply "$version"
+          blood run scripts/release.blood -- notes "$RUNNER_TEMP/notes.md"
+          echo "TITLE=chore(release): v$version" >> "$GITHUB_ENV"
+      - name: Push the branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md package.blood
+          git commit -m "$TITLE"
+          git push --force origin "HEAD:refs/heads/$BRANCH"
+      - name: Open the PR, or update the open one
+        run: |
+          { echo "Merging this releases it."; echo; cat "$RUNNER_TEMP/notes.md"; } > "$RUNNER_TEMP/body.md"
+          url=$(gh pr list --head "$BRANCH" --state open --json url --jq '.[0].url // empty')
+          if [ -n "$url" ]; then
+            gh pr edit "$url" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          else
+            url=$(gh pr create --head "$BRANCH" --base "$GITHUB_REF_NAME" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md")
+          fi
+          echo "$url" >> "$GITHUB_STEP_SUMMARY"

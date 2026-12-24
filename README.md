@@ -258,7 +258,11 @@ To add a source, give it a scheme in `parse_ref` and a case in `fetch`, both in 
 
 ### Releasing
 
-Run the **Release** workflow from the Actions tab. It works out the next version, builds and tests every platform, updates `CHANGELOG.md`, then tags and publishes. If any build fails, nothing is published.
+1. Run the **Prepare release** workflow from the Actions tab. It works out the next version and opens a PR that updates `package.blood` and `CHANGELOG.md`. Run it again to add anything merged since.
+2. On the PR, choose **Approve workflows to run**, as GitHub doesn't start checks on its own for PRs that a workflow opens.
+3. Merge it. The **Release** workflow builds and tests every platform, then tags and publishes.
+
+If any build fails, nothing is published. Run **Release** by hand to try again. It runs on every push to `main`, but does nothing unless the version in `package.blood` is in the changelog and not yet released.
 
 The version comes from the [conventional commits](https://www.conventionalcommits.org) since the last release, which are the PR titles:
 
@@ -268,7 +272,7 @@ The version comes from the [conventional commits](https://www.conventionalcommit
 | `feat:` | minor | minor |
 | Anything else | patch | patch |
 
-To choose the version yourself, such as `1.0.0`, enter it when you start the workflow.
+To choose the version yourself, such as `1.0.0`, enter it when you start **Prepare release**.
 
 ## License
 
