@@ -38,6 +38,13 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q musl-dev
       - uses: ./.github/actions/setup-blood
+      # Blood's compiled code, reused when the source it came from hasn't changed. Releases build clean.
+      - if: ${{ !inputs.version }}
+        uses: actions/cache@v6
+        with:
+          path: .blood
+          key: blood-${{ matrix.name }}-${{ hashFiles('.github/actions/setup-blood/action.yml') }}-${{ hashFiles('src/**', 'scripts/**', 'package.blood', 'package.lock') }}
+          restore-keys: blood-${{ matrix.name }}-${{ hashFiles('.github/actions/setup-blood/action.yml') }}-
       - run: blood pkg fetch
       - run: blood run scripts/release.blood -- stamp "$VERSION"
       - run: blood test
@@ -71,6 +78,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-blood
+      # Blood's compiled code, reused when the source it came from hasn't changed. Releases build clean.
+      - if: ${{ !inputs.version }}
+        uses: actions/cache@v6
+        with:
+          path: .blood
+          key: blood-windows-x64-${{ hashFiles('.github/actions/setup-blood/action.yml') }}-${{ hashFiles('src/**', 'scripts/**', 'package.blood', 'package.lock') }}
+          restore-keys: blood-windows-x64-${{ hashFiles('.github/actions/setup-blood/action.yml') }}-
       - run: blood pkg fetch
       - run: blood run scripts/release.blood -- stamp "$VERSION"
       - run: blood build envfuse.main --target windows-x64 --emit ir -o ./out
