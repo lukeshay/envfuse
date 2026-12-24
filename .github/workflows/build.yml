@@ -17,10 +17,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: linux-x64, os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
-          - { name: linux-arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
-          - { name: macos-arm64, os: macos-15, target: macos-arm64 }
+        # GitHub is often short of Mac runners, so PRs skip that build. `main` and releases have it.
+        include: >-
+          ${{ fromJSON(format('[
+            {{"name":"linux-x64","os":"ubuntu-24.04","target":"x86_64-unknown-linux-musl"}},
+            {{"name":"linux-arm64","os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-musl"}}{0}
+          ]', github.event_name != 'pull_request' && ',{"name":"macos-arm64","os":"macos-15","target":"macos-arm64"}' || '')) }}
+    # The branch rule for `main` requires the Linux checks by these names.
+    name: build (${{ matrix.name }}, ${{ matrix.os }}, ${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
