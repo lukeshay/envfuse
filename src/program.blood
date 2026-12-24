@@ -1,0 +1,89 @@
+/// Hands over to the user's program.
+namespace envfuse
+
+pub fn on_windows() -> bool { std.os.target() is .Windows }
+
+/// `std.path.join` and `std.path.parent` only know `/`; these follow the platform.
+pub fn join_path(base: str, child: str) -> str { std.path.join_in(std.path.host_flavor(), base, child) }
+
+pub fn parent_folder(path: str) -> Option<str> {
+    let up: Option<str> = try std.path.parent_in(std.path.host_flavor(), path)
+    up
+}
+
+/// Runs `argv` with `env`. On Unix the program replaces this process, so this only returns on
+/// failure. Windows can't do that: there it runs as a child, and its exit code comes back.
+pub fn run_program(argv: Vec<str>, env: std.sys.EnvMap) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio } {
+    let program = std.sys.which(argv[0], if on_windows() { .AllowScripts } else { .BinaryOnly }) ?? {
+        std.sys.Stdio.eprintln("envfuse: command not found: ${argv[0]}")
+        return 127
+    }
+    if on_windows() {
+        if (try run_child(program, argv, env)) is .Ok(code) { return code }
+    } else {
+        std.sys.exec_replace(program, argv, env) ?? ()
+    }
+    std.sys.Stdio.eprintln("envfuse: cannot run $program")
+    126
+}
+
+priv fn run_child(program: str, argv: Vec<str>, env: std.sys.EnvMap) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    let words: Vec<std.bytes.Bytes> = []
+    let tail: Option<str> = .None
+    if is_batch(program) {
+        // Programs from npm, such as `npm` itself, are batch files, which only cmd.exe can run.
+        let shell = std.sys.shell_command(batch_line(program, argv) ?? fail std.sys.io(.Invalid, program))
+        words.push(raw_word(shell.program))
+        tail = shell.raw_win_args.clone()
+    } else {
+        words.push(raw_word(program))
+        for i in 1..argv.len() { words.push(raw_word(argv[i])) }
+    }
+    let cmd = std.sys.RawCommand { argv: move words, cwd: "", env: .Some(env.clone()), raw_win_args: tail }
+    // Ctrl-C reaches the program too. Ignoring it here lets the program decide how to stop.
+    let watcher = std.sys.Signals.open([.Int])?
+    let done = try std.sys.run_raw_inherit(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: false })
+    std.sys.Signals.close(move watcher) ?? ()
+    match done {
+        .Ok(exit) => match exit {
+            .Code(code) => code,
+            .Signal(number) => 128 + number,
+            .Unknown => 1,
+        },
+        .Err(e) => fail e.clone(),
+    }
+}
+
+priv fn raw_word(s: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b
+}
+
+pub fn is_batch(program: str) -> bool {
+    let low = std.text.ascii_lower_str(program)
+    low.ends_with(".cmd") || low.ends_with(".bat")
+}
+
+/// The line cmd.exe runs for a batch file. cmd.exe expands `%NAME%` even inside quotes, so each `%`
+/// is broken up with an empty expansion, and quotes are doubled. A line break can't be passed safely.
+pub fn batch_line(program: str, argv: Vec<str>) -> Option<str> {
+    let out = "\"$program\""
+    for i in 1..argv.len() {
+        let word = std.bytes.Bytes.new()
+        let slashes: u64 = 0
+        for c in std.bytes.of_str(argv[i]) {
+            if c == '\n' || c == '\r' || c == 0 { return .None }
+            if c == '"' {
+                for _ in 0..slashes { word.push_byte('\\') }
+                word.push_byte('"')
+            }
+            if c == '%' { word.push_bytes(std.bytes.of_str("%%cd:~,")) }
+            slashes = if c == '\\' { slashes + 1 } else { 0 }
+            word.push_byte(c)
+        }
+        for _ in 0..slashes { word.push_byte('\\') }
+        out.push(" \"${word.to_str() ?? return .None}\"")
+    }
+    .Some(out)
+}

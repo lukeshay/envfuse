@@ -1,7 +1,9 @@
 /// Works out the next release from the conventional commits since the last `v*` tag.
 ///
 ///     blood run scripts/release.blood -- plan [X.Y.Z]        print the next version, or check the given one
-///     blood run scripts/release.blood -- apply X.Y.Z NOTES   update package.blood and CHANGELOG.md, write the notes
+///     blood run scripts/release.blood -- apply X.Y.Z         update package.blood and CHANGELOG.md
+///     blood run scripts/release.blood -- notes FILE          print the version in package.blood and write its changelog
+///                                                            entry to FILE, or print nothing if it has none
 ///     blood run scripts/release.blood -- stamp X.Y.Z         put the version in the source, just before a build
 ///     blood run scripts/release.blood -- check-title TITLE   fail unless TITLE is a conventional commit
 ///
@@ -83,7 +85,10 @@ fn breaking_note(body: str) -> Option<str> {
     .None
 }
 
-/// Newest first, merges left out.
+/// The PRs that Prepare release opens.
+const RELEASE_TITLE: str = "chore(release): "
+
+/// Newest first, merges and release PRs left out.
 fn commits(since: Option<Version>) -> Vec<Commit> needs { std.sys.Process } fails { Error } {
     let range = if since is .Some(v) { "v${v.text()}..HEAD" } else { "HEAD" }
     let out: Vec<Commit> = []
@@ -91,6 +96,7 @@ fn commits(since: Option<Version>) -> Vec<Commit> needs { std.sys.Process } fail
         let parts: Vec<str> = []
         for p in record.trim().split("\x1f") { parts.push(p.clone()) }
         if parts.len() < 3 { continue }
+        if parts[1].starts_with(RELEASE_TITLE) { continue }
         let subject = parse_subject(parts[1]) ?? Subject { kind: "", scope: "", bang: false, text: parts[1].clone() }
         let breaking = breaking_note(parts[2])
         if breaking.is_none() && subject.bang { breaking = .Some(subject.text.clone()) }
@@ -123,12 +129,14 @@ fn set_version(path: str, before: str, v: Version) needs { std.sys.Fs } fails { 
     write(path, "${text[0..span.0]}${v.text()}${text[span.1..]}")?
 }
 
+fn manifest_version() -> Version needs { std.sys.Fs } fails { Error } {
+    let text = read(MANIFEST)?
+    let span = quoted(MANIFEST, text, MANIFEST_KEY)?
+    need_version(text[span.0..span.1])?
+}
+
 fn next_version(since: Option<Version>, found: Vec<Commit>) -> Version needs { std.sys.Fs } fails { Error } {
-    let last = since ?? {
-        let text = read(MANIFEST)?
-        let span = quoted(MANIFEST, text, MANIFEST_KEY)?
-        return need_version(text[span.0..span.1])?
-    }
+    let last = since ?? return manifest_version()?
     let breaking = false
     let feature = false
     for c in found {
@@ -181,17 +189,35 @@ fn render(found: Vec<Commit>) -> str {
     out
 }
 
-fn apply(v: Version, notes: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+const CHANGELOG: str = "CHANGELOG.md"
+const CHANGELOG_HEAD: str = "# Changelog\n"
+
+/// Where `v`'s changelog entry is, heading included, as `(start, end)`.
+fn entry(log: str, v: Version) -> Option<(u64, u64)> {
+    let start = log.find("\n## ${v.text()} (") ?? return .None
+    .Some((start, log.find_from("\n## ", start + 1) ?? log.len()))
+}
+
+fn apply(v: Version) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
     let since = last_version()?
     let body = render(commits(since)?)
+    if since is .Some(last) { body.push("\n[All changes]($REPO_URL/compare/v${last.text()}...v${v.text()})\n") }
     set_version(MANIFEST, MANIFEST_KEY, v)?
-    let head = "# Changelog\n"
-    let old = std.sys.Fs.read_text("CHANGELOG.md") ?? head
-    if old.starts_with(head) { old = old[head.len()..].clone() }
+    let old = std.sys.Fs.read_text(CHANGELOG) ?? CHANGELOG_HEAD
+    // Prepared before but never released.
+    if entry(old, v) is .Some(span) { old = "${old[0..span.0]}${old[span.1..]}" }
+    if old.starts_with(CHANGELOG_HEAD) { old = old[CHANGELOG_HEAD.len()..].clone() }
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
-    write("CHANGELOG.md", "$head\n## ${v.text()} (${now[0..10]})\n\n$body$old")?
-    let compare = if since is .Some(last) { "\n[All changes]($REPO_URL/compare/v${last.text()}...v${v.text()})\n" } else { "" }
-    write(notes, "$body$compare")?
+    write(CHANGELOG, "$CHANGELOG_HEAD\n## ${v.text()} (${now[0..10]})\n\n$body$old")?
+}
+
+fn notes(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    let v = manifest_version()?
+    let log = std.sys.Fs.read_text(CHANGELOG) ?? return ""
+    let span = entry(log, v) ?? return ""
+    let text: str = log[span.0 + 1..span.1].clone()
+    write(path, "${text[text.find("\n") ?? 0..].trim()}\n")?
+    "${v.text()}\n"
 }
 
 const TYPES: str = "feat, fix, perf, revert, docs, style, refactor, test, build, ci, chore"
@@ -207,10 +233,11 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.s
     let first = if args.len() > 1 { args[1].clone() } else { "" }
     match if args.is_empty() { "" } else { args[0].clone() } {
         "plan" => std.sys.Stdio.write_out("${plan(first)?.text()}\n") ?? (),
-        "apply" if args.len() == 3 => apply(need_version(first)?, args[2])?,
+        "apply" => apply(need_version(first)?)?,
+        "notes" if args.len() == 2 => std.sys.Stdio.write_out(notes(first)?) ?? (),
         "stamp" => set_version("src/version.blood", "VERSION: str = \"", need_version(first)?)?,
         "check-title" => check_title(first)?,
-        _ => fail Error { msg: "usage: release plan [X.Y.Z] | apply X.Y.Z NOTES | stamp X.Y.Z | check-title TITLE" },
+        _ => fail Error { msg: "usage: release plan [X.Y.Z] | apply X.Y.Z | notes FILE | stamp X.Y.Z | check-title TITLE" },
     }
 }
 

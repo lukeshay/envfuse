@@ -13,7 +13,7 @@ Secrets are never written to disk. envfuse is a single binary that doesn't need 
 
 ## Install
 
-On Linux (x64, arm64) or macOS (Apple silicon):
+On Linux or macOS:
 
 ```sh
 curl -fsSL https://github.com/lukeshay/envfuse/releases/latest/download/install.sh | sh
@@ -24,6 +24,16 @@ This installs to `~/.local/bin`. To choose the version or folder:
 ```sh
 curl -fsSL https://github.com/lukeshay/envfuse/releases/latest/download/install.sh | sh -s -- --version 0.1.0 --dir /usr/local/bin
 ```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://github.com/lukeshay/envfuse/releases/latest/download/install.ps1 | iex
+```
+
+This installs to `%LOCALAPPDATA%\Programs\envfuse` and adds it to your `PATH`. Set `$env:ENVFUSE_VERSION` or `$env:ENVFUSE_DIR` first to choose the version or folder.
+
+There are builds for Linux (x64, arm64), macOS on Apple silicon, and Windows (x64). Blood's Windows support is experimental.
 
 ## Quick start
 
@@ -57,6 +67,7 @@ curl -fsSL https://github.com/lukeshay/envfuse/releases/latest/download/install.
 |---|---|
 | `envfuse [options] -- <command> [args...]` | Loads the variables, then runs the command |
 | `envfuse schema` | Prints the JSON Schema for `envfuse.json` |
+| `envfuse update` | Installs the latest release over this one (needs `curl`) |
 | `envfuse version` | Prints the version (also `--version`) |
 | `envfuse help` | Prints the help (also `--help`, `-h`) |
 
@@ -66,7 +77,9 @@ curl -fsSL https://github.com/lukeshay/envfuse/releases/latest/download/install.
 | `--var <name=value>` | Sets a var that the config declares. Repeat it to set more |
 | `--profile <name>` | Uses this AWS profile, ignoring any AWS credentials in the environment |
 
-Your command replaces the envfuse process, so signals, input, output and the exit code all behave as if you'd run it directly. If envfuse fails first, it exits with 1, or with 127 if it can't find the command.
+Your command replaces the envfuse process, so signals, input, output and the exit code all behave as if you'd run it directly. Windows can't do that, so there envfuse waits for your command and passes on its exit code. If envfuse fails first, it exits with 1, or with 127 if it can't find the command.
+
+envfuse checks for a new release at most once a day, and tells you if there is one. It only checks when you're at a terminal, never in CI. Set `ENVFUSE_NO_UPDATE_CHECK=1` to turn it off.
 
 ## Config
 
@@ -220,7 +233,7 @@ The action installs the version you pin it to. Set its `version` input to instal
 
 ## Development
 
-You need [Blood](https://blood-lang.org) 0.0.19 and Clang 16 or newer.
+You need [Blood](https://blood-lang.org) 0.0.20 and Clang 16 or newer.
 
 ```sh
 blood pkg fetch
@@ -235,11 +248,21 @@ pip install -r test/requirements.txt
 python3 test/e2e.py
 ```
 
+Local builds have the version `dev`, which can't update itself, so the update tests are skipped. To run them, stamp a version before building, and don't commit it:
+
+```sh
+blood run scripts/release.blood -- stamp 0.0.1
+```
+
 To add a source, give it a scheme in `parse_ref` and a case in `fetch`, both in `src/source.blood`, then allow it in `src/schema.blood`.
 
 ### Releasing
 
-Run the **Release** workflow from the Actions tab. It works out the next version, builds and tests every platform, updates `CHANGELOG.md`, then tags and publishes. If any build fails, nothing is published.
+1. Run the **Prepare release** workflow from the Actions tab. It works out the next version and opens a PR that updates `package.blood` and `CHANGELOG.md`. Run it again to add anything merged since.
+2. On the PR, choose **Approve workflows to run**, as GitHub doesn't start checks on its own for PRs that a workflow opens.
+3. Merge it. The **Release** workflow builds and tests every platform, then tags and publishes.
+
+If any build fails, nothing is published. Run **Release** by hand to try again. It runs on every push to `main`, but does nothing unless the version in `package.blood` is in the changelog and not yet released.
 
 The version comes from the [conventional commits](https://www.conventionalcommits.org) since the last release, which are the PR titles:
 
@@ -249,7 +272,7 @@ The version comes from the [conventional commits](https://www.conventionalcommit
 | `feat:` | minor | minor |
 | Anything else | patch | patch |
 
-To choose the version yourself, such as `1.0.0`, enter it when you start the workflow.
+To choose the version yourself, such as `1.0.0`, enter it when you start **Prepare release**.
 
 ## License
 

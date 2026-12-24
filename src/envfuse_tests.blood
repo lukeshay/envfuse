@@ -99,6 +99,28 @@ test "shell_words splits like a shell" {
     assert (try shell_words("a 'b")).is_err()
 }
 
+test "versions compare as numbers" {
+    for pair in [("0.10.0", "0.9.9"), ("1.0.0", "0.99.99"), ("0.1.2", "0.1.1")] {
+        assert is_newer(pair.0, pair.1)
+        assert !is_newer(pair.1, pair.0)
+    }
+    assert !is_newer("1.0.0", "1.0.0")
+    for bad in ["dev", "", "1.2", "1.2.3.4", "1..2", "v1.2.3", "1.2.3-rc1"] { assert !is_newer(bad, "0.0.0") && !is_newer("9.9.9", bad) }
+}
+
+test "windows_words splits like a Windows program" {
+    assert windows_words("\"C:\\Program Files\\x.exe\"  'a b' c:\\d\\ \"\"")? == ["C:\\Program Files\\x.exe", "'a", "b'", "c:\\d\\", ""]
+    assert windows_words("a\\\"b \"c\\\\\" d")? == ["a\"b", "c\\", "d"]
+    assert (try windows_words("\"a")).is_err()
+}
+
+test "batch arguments can't break out" {
+    assert is_batch("C:\\n\\NPM.CMD") && is_batch("x.bat") && !is_batch("x.exe")
+    let line = batch_line("C:\\a b\\npm.cmd", ["npm", "run", "a & b", "%PATH%", "say \"hi\"", "end\\"])
+    assert line == .Some("\"C:\\a b\\npm.cmd\" \"run\" \"a & b\" \"%%cd:~,%PATH%%cd:~,%\" \"say \"\"hi\"\"\" \"end\\\\\"")
+    assert batch_line("x.cmd", ["x", "a\nb"]).is_none()
+}
+
 test "xml_text unescapes once" {
     assert xml_text("<A><B>x&amp;lt;y</B></A>", "B") == .Some("x&lt;y")
     assert xml_text("<A/>", "B") == .None
@@ -112,6 +134,7 @@ test "arguments stop at the command" {
     assert (try parse_args(["--env", "dev"])).is_err()
     assert (try parse_args(["npm", "start"])).is_err()
     assert parse_args(["schema"])?.schema
+    assert parse_args(["update"])?.update
     assert parse_args(["help"])?.help && parse_args(["--help"])?.help && parse_args(["-h"])?.help
     assert parse_args(["version"])?.version && parse_args(["--version"])?.version
     let named = parse_args(["--", "schema"])?

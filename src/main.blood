@@ -3,12 +3,13 @@ namespace envfuse
 
 const USAGE: str = """
 Usage: envfuse [options] -- <command> [args...]
-       envfuse schema | version | help
+       envfuse schema | update | version | help
 
 Loads the variables in envfuse.json, then runs the command with them.
 
 Commands:
   schema                 Print the JSON Schema for envfuse.json
+  update                 Install the latest release over this one
   version                Print the version
   help                   Show this help
 
@@ -26,6 +27,7 @@ pub struct Args {
     pub help: bool = false
     pub version: bool = false
     pub schema: bool = false
+    pub update: bool = false
 }
 
 pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
@@ -36,6 +38,7 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
         i += 1
         if word == "--" { break }
         if word == "schema" { out.schema = true; continue }
+        if word == "update" { out.update = true; continue }
         if word == "help" || word == "-h" || word == "--help" { out.help = true; continue }
         if word == "version" || word == "--version" { out.version = true; continue }
         if !word.starts_with("-") { fail err("unknown command \"$word\"; to run a program, put -- before it") }
@@ -72,9 +75,9 @@ priv const CONFIG_NAME: str = "envfuse.json"
 priv fn find_config() -> str needs { std.sys.Fs } fails { Error } {
     let dir = std.sys.Fs.resolve(".") ?? fail err("cannot read the current folder")
     loop {
-        let path = std.path.join(dir, CONFIG_NAME)
+        let path = join_path(dir, CONFIG_NAME)
         if std.sys.Fs.exists(path) ?? false { return path }
-        let up = std.path.parent(dir) ?? ""
+        let up = parent_folder(dir) ?? ""
         if up.is_empty() || up == dir { fail err("no $CONFIG_NAME here or in a parent folder") }
         dir = up
     }
@@ -86,32 +89,27 @@ pub fn load(a: Args) -> Vec<(str, str)> needs { Host } fails { Error } {
     let text = std.sys.Fs.read_text(path) ?? fail err("cannot read $path")
     try {
         let conf = Config.parse(text)?
-        let vars = resolve_vars(conf.vars, a.vars, std.path.parent(path) ?? ".")?
+        let vars = resolve_vars(conf.vars, a.vars, parent_folder(path) ?? ".")?
         let wants = plan(conf.env, vars)?
         settle(wants, fetch(wants, a.profile, conf.ssm_region)?)?
     } catch { Error { msg } => fail err("$path: $msg") }
 }
 
-priv fn run() -> u8 needs { Host, std.sys.ProcSys } fails { Error } {
+priv fn run() -> u8 needs { Host, std.sys.ProcSys, std.sys.Signals } fails { Error } {
     let a = parse_args(std.os.args())?
+    if !a.update { suggest_update() }
     if a.help { std.sys.Stdio.write_out("$USAGE\n") ?? (); return 0 }
-    if a.version || a.schema { if !a.command.is_empty() { fail err("only one command at a time") } }
+    if a.version || a.schema || a.update { if !a.command.is_empty() { fail err("only one command at a time") } }
     if a.version { std.sys.Stdio.write_out("envfuse $VERSION\n") ?? (); return 0 }
     if a.schema { std.sys.Stdio.write_out("$SCHEMA\n") ?? (); return 0 }
+    if a.update { update()?; return 0 }
     if a.command.is_empty() { fail err("no command given; see envfuse --help") }
     let added = load(a)?
     let env = std.sys.Env.snapshot()
     for v in added {
         env = env.set(v.0, v.1) ?? fail err("the value of ${v.0} can't be an environment variable")
     }
-    let name = a.command[0].clone()
-    let program = std.sys.which(name, .BinaryOnly) ?? {
-        std.sys.Stdio.eprintln("envfuse: command not found: $name")
-        return 127
-    }
-    std.sys.exec_replace(program, a.command, env) ?? ()
-    std.sys.Stdio.eprintln("envfuse: cannot run $program")
-    126
+    run_program(a.command, env)
 }
 
 pub fn main() -> u8 {

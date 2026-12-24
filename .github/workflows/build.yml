@@ -5,7 +5,7 @@ on:
   workflow_call:
     inputs:
       version:
-        description: Version to stamp and package. Empty only builds and tests.
+        description: Version to package. Empty only builds and tests.
         type: string
         default: ""
 
@@ -17,16 +17,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: linux-x64, os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
-          - { name: linux-arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
-          - { name: macos-arm64, os: macos-15, target: macos-arm64 }
+        # GitHub is often short of Mac runners, so PRs skip that build. `main` and releases have it.
+        include: >-
+          ${{ fromJSON(format('[
+            {{"name":"linux-x64","os":"ubuntu-24.04","target":"x86_64-unknown-linux-musl"}},
+            {{"name":"linux-arm64","os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-musl"}}{0}
+          ]', github.event_name != 'pull_request' && ',{"name":"macos-arm64","os":"macos-15","target":"macos-arm64"}' || '')) }}
+    # The branch rule for `main` requires the Linux checks by these names.
+    name: build (${{ matrix.name }}, ${{ matrix.os }}, ${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
       # Run on any CPU of the architecture, not just recent ones.
       BLOOD_CPU: generic
-      VERSION: ${{ inputs.version }}
+      # `update` only works in a build with a version, so CI needs one too.
+      VERSION: ${{ inputs.version || '0.0.1' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -37,16 +42,23 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q musl-dev
       - uses: ./.github/actions/setup-blood
+      # Blood's compiled code, reused when the source it came from hasn't changed. Releases build clean.
+      - if: ${{ !inputs.version }}
+        uses: actions/cache@v6
+        with:
+          path: .blood
+          key: blood-${{ matrix.name }}-${{ hashFiles('.github/actions/setup-blood/action.yml') }}-${{ hashFiles('src/**', 'scripts/**', 'package.blood', 'package.lock') }}
+          restore-keys: blood-${{ matrix.name }}-${{ hashFiles('.github/actions/setup-blood/action.yml') }}-
       - run: blood pkg fetch
-      - if: inputs.version
-        run: blood run scripts/release.blood -- stamp "$VERSION"
+      - run: blood run scripts/release.blood -- stamp "$VERSION"
       - run: blood test
       - run: blood build envfuse.main --target ${{ matrix.target }} -o ./envfuse
       - name: Test the binary
+        timeout-minutes: 5
         run: |
-          test "$(./envfuse version)" = "envfuse ${VERSION:-dev}"
+          test "$(./envfuse version)" = "envfuse $VERSION"
           pip install -q -r test/requirements.txt
-          python3 test/e2e.py ./envfuse
+          python3 -u test/e2e.py ./envfuse
       - if: inputs.version
         run: tar -czf envfuse-${{ matrix.name }}.tar.gz envfuse LICENSE README.md
       - if: inputs.version
@@ -54,4 +66,69 @@ jobs:
         with:
           name: envfuse-${{ matrix.name }}
           path: envfuse-${{ matrix.name }}.tar.gz
+          if-no-files-found: error
+
+  # Blood's compiler doesn't run on Windows, so this is compiled on Linux, then linked and tested on
+  # the real thing.
+  windows-compile:
+    name: compile (windows-x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_CPU: generic
+      VERSION: ${{ inputs.version || '0.0.1' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - run: blood pkg fetch
+      - run: blood run scripts/release.blood -- stamp "$VERSION"
+      - run: blood build envfuse.main --target windows-x64 --emit ir -o ./out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compiled-windows-x64
+          path: out
+          if-no-files-found: error
+
+  windows:
+    needs: windows-compile
+    name: build (windows-x64)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ inputs.version || '0.0.1' }}
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v8
+        with:
+          name: compiled-windows-x64
+          path: out
+      - name: Link
+        shell: pwsh
+        run: |
+          ./out/bootstrap.ps1
+          Copy-Item out/blood0.exe envfuse.exe
+      - name: Test the binary
+        timeout-minutes: 5
+        run: |
+          test "$(./envfuse version | tr -d '\r')" = "envfuse $VERSION"
+          pip install -q -r test/requirements.txt
+          python -u test/e2e.py ./envfuse
+      - if: inputs.version
+        run: 7z a envfuse-windows-x64.zip envfuse.exe LICENSE README.md
+      - if: inputs.version
+        uses: actions/upload-artifact@v7
+        with:
+          name: envfuse-windows-x64
+          path: envfuse-windows-x64.zip
           if-no-files-found: error

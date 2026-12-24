@@ -5,16 +5,17 @@ inputs:
     description: Version to install. Defaults to the version this action is pinned to.
     default: ""
   token:
-    description: Token that can read lukeshay/envfuse. Only needed while that repo is private.
+    description: Not needed. Only for a private copy of this repo, on Linux and macOS.
     default: ""
 outputs:
   version:
     description: The installed version
-    value: ${{ steps.install.outputs.version }}
+    value: ${{ steps.unix.outputs.version || steps.windows.outputs.version }}
 runs:
   using: composite
   steps:
-    - id: install
+    - id: unix
+      if: runner.os != 'Windows'
       shell: sh
       env:
         INPUT_VERSION: ${{ inputs.version }}
@@ -29,3 +30,18 @@ runs:
         GITHUB_TOKEN=$INPUT_TOKEN ENVFUSE_VERSION=$version ENVFUSE_DIR=$dir sh "$ACTION_PATH/install.sh"
         echo "$dir" >> "$GITHUB_PATH"
         echo "version=$("$dir/envfuse" version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+    - id: windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $version = $env:INPUT_VERSION
+        if (-not $version) { $version = [regex]::Match((Get-Content -Raw "$env:ACTION_PATH/package.blood"), '(?m)^    version: "(.*)"').Groups[1].Value }
+        if ($version -eq 'latest') { $version = '' }
+        $dir = Join-Path $env:RUNNER_TEMP 'envfuse\bin'
+        & "$env:ACTION_PATH/install.ps1" -Version $version -Dir $dir
+        $dir >> $env:GITHUB_PATH
+        "version=$((& "$dir\envfuse.exe" version).Split(' ')[1])" >> $env:GITHUB_OUTPUT
