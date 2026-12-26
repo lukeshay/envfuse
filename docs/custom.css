@@ -1,0 +1,4 @@
+/* In CI this would be the day the site was published, not the day the page changed. */
+.last-modified {
+  display: none;
+}

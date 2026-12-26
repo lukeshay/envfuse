@@ -1,0 +1,41 @@
+# Builds docs/ with docfuse and publishes it to GitHub Pages. PRs only build it.
+name: Docs
+
+on:
+  pull_request:
+    paths: [docs/**, docfuse.toml, .github/workflows/docs.yml]
+  # Called by Release, so the site matches the latest release.
+  workflow_call:
+  # To publish changes without a release.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: lukeshay/docfuse@v0.1.0
+      - run: docfuse build
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
