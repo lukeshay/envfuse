@@ -9,7 +9,7 @@ envfuse --var env=dev -- npm start
 Secrets are never written to disk. envfuse is a single binary that doesn't need the AWS CLI.
 
 > [!WARNING]
-> envfuse is early software. It fetches secrets using pre-alpha TLS and cryptography code that hasn't been audited.
+> envfuse fetches secrets using [Blood](https://blood-lang.org)'s TLS and cryptography, which are pre-alpha and haven't been audited.
 
 ## Install
 
