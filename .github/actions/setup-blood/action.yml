@@ -5,8 +5,10 @@ runs:
   steps:
     - shell: bash
       env:
-        BLOOD_VERSION: 0.0.20
+        BLOOD_VERSION: 0.0.23
       run: |
         curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
         sh "$RUNNER_TEMP/blood.sh" --version "$BLOOD_VERSION"
         echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+        # Keep compiled code in one known folder, so that CI can cache it.
+        echo "BLOOD_DB=$HOME/.blood-store" >> "$GITHUB_ENV"
