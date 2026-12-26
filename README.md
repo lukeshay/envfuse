@@ -66,6 +66,7 @@ There are builds for Linux (x64, arm64), macOS on Apple silicon, and Windows (x6
 | Command | What it does |
 |---|---|
 | `envfuse [options] -- <command> [args...]` | Loads the variables, then runs the command |
+| `envfuse [options] set <NAME> [value]` | [Stores a value](#setting-a-value) where `NAME`'s `from` points |
 | `envfuse schema` | Prints the JSON Schema for `envfuse.json` |
 | `envfuse update` | Installs the latest release over this one (needs `curl`) |
 | `envfuse version` | Prints the version (also `--version`) |
@@ -76,10 +77,29 @@ There are builds for Linux (x64, arm64), macOS on Apple silicon, and Windows (x6
 | `-c`, `--config <path>` | Uses this config file. By default, envfuse looks for `envfuse.json` in the current folder, then each parent |
 | `--var <name=value>` | Sets a var that the config declares. Repeat it to set more |
 | `--profile <name>` | Uses this AWS profile, ignoring any AWS credentials in the environment |
+| `-y`, `--yes` | With `set`, skips the confirmation |
 
 Your command replaces the envfuse process, so signals, input, output and the exit code all behave as if you'd run it directly. Windows can't do that, so there envfuse waits for your command and passes on its exit code. If envfuse fails first, it exits with 1, or with 127 if it can't find the command.
 
 envfuse checks for a new release at most once a day, and tells you if there is one. It only checks when you're at a terminal, never in CI. Set `ENVFUSE_NO_UPDATE_CHECK=1` to turn it off.
+
+### Setting a value
+
+```console
+$ envfuse --var env=dev set DATABASE_URL
+Value for DATABASE_URL:
+Set DATABASE_URL?
+  ssm:///app/dev/DATABASE_URL
+  us-east-1, replaces version 3
+[y/N] y
+Set DATABASE_URL (version 4)
+```
+
+If you leave the value out, envfuse reads it from stdin when something is piped in, and otherwise asks for it without showing it. Prefer those to `set NAME value`, which leaves the secret in your shell history. For a value with several lines, use stdin: `envfuse set TLS_KEY < key.pem`. One line break at the end is dropped.
+
+A new parameter is created as a `SecureString`. An existing one keeps its type, KMS key and tier. To use `set` where there's no terminal, add `--yes`.
+
+You can't set a variable that has no `from`, is pinned to a version or label, or uses an ARN.
 
 ## Config
 
@@ -190,7 +210,7 @@ For a literal brace, write `{{` or `}}`.
 
 ## AWS
 
-envfuse needs permission for `ssm:GetParameters`, plus `kms:Decrypt` if your parameters use your own KMS key.
+envfuse needs permission for `ssm:GetParameters`, plus `kms:Decrypt` if your parameters use your own KMS key. `envfuse set` needs `ssm:DescribeParameters` and `ssm:PutParameter`, plus `kms:Encrypt` for your own KMS key (`kms:GenerateDataKey` in the advanced tier).
 
 **Region:** the first of `AWS_REGION`, `defaults.ssm.region`, `AWS_DEFAULT_REGION` and your profile's region.
 
