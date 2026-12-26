@@ -290,6 +290,8 @@ To add a source, give it a scheme in `parse_ref` and a case in `fetch`, both in 
 
 Updating the tap needs a `HOMEBREW_TAP_KEY` secret: the private half of a deploy key with write access to [`lukeshay/homebrew-tap`](https://github.com/lukeshay/homebrew-tap).
 
+The action is listed on the [GitHub Marketplace](https://github.com/marketplace?type=actions). GitHub only allows the first listing by hand: edit the latest release, tick **Publish this Action to the GitHub Marketplace** and save. Later releases should be added on their own. If one is missing, do the same for it.
+
 If any build fails, nothing is published. Run **Release** by hand to try again. It runs on every push to `main`, but does nothing unless the version in `package.blood` is in the changelog and not yet released.
 
 The version comes from the [conventional commits](https://www.conventionalcommits.org) since the last release, which are the PR titles:
