@@ -25,6 +25,12 @@ This installs to `~/.local/bin`. To choose the version or folder:
 curl -fsSL https://github.com/lukeshay/envfuse/releases/latest/download/install.sh | sh -s -- --version 0.1.0 --dir /usr/local/bin
 ```
 
+With Homebrew, on Linux or an Apple silicon Mac:
+
+```sh
+brew install lukeshay/tap/envfuse
+```
+
 On Windows, in PowerShell:
 
 ```powershell
@@ -68,7 +74,7 @@ There are builds for Linux (x64, arm64), macOS on Apple silicon, and Windows (x6
 | `envfuse [options] -- <command> [args...]` | Loads the variables, then runs the command |
 | `envfuse [options] set <NAME> [value]` | [Stores a value](#setting-a-value) where `NAME`'s `from` points |
 | `envfuse schema` | Prints the JSON Schema for `envfuse.json` |
-| `envfuse update` | Installs the latest release over this one (needs `curl`) |
+| `envfuse update` | Installs the latest release over this one (needs `curl`). If you used Homebrew, run `brew upgrade envfuse` instead |
 | `envfuse version` | Prints the version (also `--version`) |
 | `envfuse help` | Prints the help (also `--help`, `-h`) |
 
@@ -280,7 +286,9 @@ To add a source, give it a scheme in `parse_ref` and a case in `fetch`, both in 
 
 1. Run the **Prepare release** workflow from the Actions tab. It works out the next version and opens a PR that updates `package.blood` and `CHANGELOG.md`. Run it again to add anything merged since.
 2. On the PR, choose **Approve workflows to run**, as GitHub doesn't start checks on its own for PRs that a workflow opens.
-3. Merge it. The **Release** workflow builds and tests every platform, then tags and publishes.
+3. Merge it. The **Release** workflow builds and tests every platform, then tags, publishes and updates the Homebrew tap.
+
+Updating the tap needs a `HOMEBREW_TAP_KEY` secret: the private half of a deploy key with write access to [`lukeshay/homebrew-tap`](https://github.com/lukeshay/homebrew-tap).
 
 If any build fails, nothing is published. Run **Release** by hand to try again. It runs on every push to `main`, but does nothing unless the version in `package.blood` is in the changelog and not yet released.
 
