@@ -9,7 +9,7 @@ envfuse --var env=dev -- npm start
 Secrets are never written to disk. envfuse is a single binary that doesn't need the AWS CLI.
 
 > [!WARNING]
-> envfuse is written in [Blood](https://blood-lang.org), which is pre-alpha. It fetches secrets using Blood's TLS and cryptography, which haven't been audited.
+> envfuse is early software. It fetches secrets using pre-alpha TLS and cryptography code that hasn't been audited.
 
 ## Install
 
@@ -39,7 +39,7 @@ irm https://github.com/lukeshay/envfuse/releases/latest/download/install.ps1 | i
 
 This installs to `%LOCALAPPDATA%\Programs\envfuse` and adds it to your `PATH`. Set `$env:ENVFUSE_VERSION` or `$env:ENVFUSE_DIR` first to choose the version or folder.
 
-There are builds for Linux (x64, arm64), macOS on Apple silicon, and Windows (x64). Blood's Windows support is experimental.
+There are builds for Linux (x64, arm64), macOS on Apple silicon, and Windows (x64). Windows support is experimental.
 
 ## Quick start
 
