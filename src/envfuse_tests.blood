@@ -56,6 +56,31 @@ test "templates take expressions" {
     for bad in ["{n > 5} || {n > 6}", "{env}", "{n > 5", "", "}", "{{n > 5}}"] { assert (try render_bool(bad, v)).is_err() }
 }
 
+test "sources are parsed from their URI" {
+    let whole = parse_ref("secretsmanager://app/dev")?
+    assert whole.source == .Secrets && whole.name == "app/dev" && whole.key == .None && whole.uri() == "secretsmanager://app/dev"
+    let part = parse_ref("secretsmanager://arn:aws:secretsmanager:us-east-1:1:secret:db-a1b2c3#user#1")?
+    assert part.name == "arn:aws:secretsmanager:us-east-1:1:secret:db-a1b2c3" && part.key == .Some("user#1")
+    let param = parse_ref("ssm:///a#b")?
+    assert param.name == "/a#b" && param.key == .None && param.uri() == "ssm:///a#b"
+    for bad in ["secretsmanager://", "secretsmanager://#k", "secretsmanager://a#", "ssm://", "/a", "vault://a"] { assert (try parse_ref(bad)).is_err() }
+}
+
+test "a secret's keys are read as text" {
+    let text = "{\"s\":\"a\\nb\",\"n\":1.50,\"b\":false,\"o\":{\"x\":[1]},\"z\":null,\"e\":\"\"}"
+    for want in [("s", "a\nb"), ("n", "1.50"), ("b", "false"), ("o", "{\"x\":[1]}"), ("e", "")] {
+        assert secret_field("x", text, want.0)? == .Some(want.1)
+    }
+    for none in ["z", "nope"] { assert secret_field("x", text, none)?.is_none() }
+    for bad in ["plain", "[1]", "\"s\"", ""] { assert (try secret_field("x", bad, "k")).is_err() }
+}
+
+test "setting a secret's key keeps the others" {
+    assert with_secret_field("x", "{\"a\":\"1\",\"n\":1.50}", "b", "q\"")? == "{\"a\":\"1\",\"n\":1.50,\"b\":\"q\\\"\"}"
+    assert with_secret_field("x", "{\"a\":\"1\",\"n\":2}", "a", "3")? == "{\"n\":2,\"a\":\"3\"}"
+    assert (try with_secret_field("x", "plain", "a", "3")).is_err()
+}
+
 test "set takes a name and maybe a value" {
     let a = parse_args(["--var", "env=dev", "set", "KEY", "v", "--profile=p", "-y"])?
     assert a.set && a.yes && a.words == ["KEY", "v"] && a.vars.get_cloned("env") == .Some("dev") && a.profile == .Some("p")
@@ -91,6 +116,7 @@ test "signature matches botocore" {
 
 test "endpoints follow the region's partition" {
     assert Service.Ssm.default_url("us-west-2") == "https://ssm.us-west-2.amazonaws.com"
+    assert Service.Secrets.default_url("us-gov-west-1") == "https://secretsmanager.us-gov-west-1.amazonaws.com"
     assert Service.Sts.default_url("cn-north-1") == "https://sts.cn-north-1.amazonaws.com.cn"
     assert Service.Sso.default_url("eusc-de-east-1") == "https://portal.sso.eusc-de-east-1.amazonaws.eu"
     assert Service.Signin.default_url("us-east-1") == "https://us-east-1.signin.aws.amazon.com"

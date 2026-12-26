@@ -50,12 +50,13 @@ pub fn load_aws(given: Option<str>) -> Aws needs { std.sys.Env, std.sys.Fs } fai
 }
 
 /// `AWS_REGION`, the config's region, `AWS_DEFAULT_REGION`, then the profile's.
-pub fn pick_region(a: Aws, configured: Option<str>) -> str needs { std.sys.Env } fails { Error } {
+/// `configured` is `defaults.<scheme>.region`.
+pub fn pick_region(a: Aws, scheme: str, configured: Option<str>) -> str needs { std.sys.Env } fails { Error } {
     if std.sys.Env.var_non_empty("AWS_REGION") is .Some(r) { return r }
     if configured is .Some(r) { return r.clone() }
     if std.sys.Env.var_non_empty("AWS_DEFAULT_REGION") is .Some(r) { return r }
     let own = a.profiles.merged.get_cloned(a.profile) ?? Map.new()
-    own.get_cloned("region") ?? fail err("no AWS region: set defaults.ssm.region or AWS_REGION")
+    own.get_cloned("region") ?? fail err("no AWS region: set defaults.$scheme.region or AWS_REGION")
 }
 
 pub fn find_creds(a: Aws) -> Creds needs { Host } fails { Error } {
