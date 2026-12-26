@@ -1,0 +1,75 @@
+---
+title: Configuration
+section: Basics
+description: List the variables to set in envfuse.json.
+---
+
+# Configuration
+
+envfuse reads `envfuse.json` from the current folder, or the nearest parent that has one. To use another file, add `--config <path>`.
+
+| Key | What it's for |
+|---|---|
+| `env` | The [variables to set](#variables). Required |
+| `vars` | [Values to reuse](vars.html) in `env`, such as the environment's name |
+| `defaults` | [Settings for the sources](#defaults) |
+| `$schema` | Gives you completion and checks in your editor |
+
+[This example](https://github.com/lukeshay/envfuse/blob/main/examples/envfuse.json) shows every feature.
+
+## Variables
+
+Each value is either where to find it, or an object:
+
+```json
+{
+  "env": {
+    "API_KEY": "ssm:///app/API_KEY",
+    "SENTRY_DSN": { "from": "ssm:///app/SENTRY_DSN", "optional": true },
+    "LOG_LEVEL": { "from": "ssm:///app/LOG_LEVEL", "default": "info" },
+    "PORT": { "default": 3000 }
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `from` | | Where to find the value |
+| `default` | | The value to use if it isn't found, or if there's no `from` |
+| `optional` | `false` | If true, a value that isn't found is skipped instead of being an error |
+| `include` | `true` | If false, the variable is ignored: not fetched, set or checked |
+
+`optional` and `include` take `true`, `false` or a [condition](vars.html#expressions).
+
+A variable that's already set in your environment, and not empty, is left as it is and never fetched.
+
+SSM is the only source so far:
+
+| `from` | Parameter |
+|---|---|
+| `ssm:///app/API_KEY` | `/app/API_KEY` |
+| `ssm://api-key` | `api-key`, with no leading slash |
+| `ssm:///app/API_KEY:3` | Version 3. Labels work too |
+| `ssm://arn:aws:ssm:us-east-1:123456789012:parameter/app/API_KEY` | One shared from another account |
+
+## Defaults
+
+`defaults.ssm.region` sets the AWS region. `AWS_REGION` overrides it. See [Region](../guides/aws.html#region).
+
+```json
+{
+  "defaults": { "ssm": { "region": "us-east-1" } }
+}
+```
+
+## Editor support
+
+Set `$schema` to this address:
+
+```json
+{
+  "$schema": "https://github.com/lukeshay/envfuse/releases/latest/download/envfuse.schema.json"
+}
+```
+
+`envfuse schema` prints the same schema.

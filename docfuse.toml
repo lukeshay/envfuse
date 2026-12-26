@@ -1,0 +1,7 @@
+name = 'envfuse'
+description = 'Run any command with its secrets loaded as environment variables'
+url = 'https://lukeshay.github.io/envfuse'
+
+[build]
+src = 'docs'
+out = '_site'

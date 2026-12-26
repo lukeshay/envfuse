@@ -1,0 +1,33 @@
+---
+title: Commands
+section: Basics
+description: Every envfuse command and option.
+---
+
+# Commands
+
+| Command | What it does |
+|---|---|
+| `envfuse [options] -- <command> [args...]` | Loads the variables, then runs the command |
+| `envfuse [options] set <NAME> [value]` | [Stores a value](../guides/setting-values.html) where `NAME`'s `from` points |
+| `envfuse schema` | Prints the JSON Schema for `envfuse.json` |
+| `envfuse update` | Installs the latest release over this one (needs `curl`). If you used Homebrew, run `brew upgrade envfuse` instead |
+| `envfuse version` | Prints the version (also `--version`) |
+| `envfuse help` | Prints the help (also `--help`, `-h`) |
+
+## Options
+
+| Option | What it does |
+|---|---|
+| `-c`, `--config <path>` | Uses this config file. By default, envfuse looks for `envfuse.json` in the current folder, then each parent |
+| `--var <name=value>` | Sets a var that the config declares. Repeat it to set more |
+| `--profile <name>` | Uses this AWS profile, ignoring any AWS credentials in the environment |
+| `-y`, `--yes` | With `set`, skips the confirmation |
+
+## How your command runs
+
+Your command replaces the envfuse process, so signals, input, output and the exit code all behave as if you'd run it directly. Windows can't do that, so there envfuse waits for your command and passes on its exit code. If envfuse fails first, it exits with 1, or with 127 if it can't find the command.
+
+## Update checks
+
+envfuse checks for a new release at most once a day, and tells you if there is one. It only checks when you're at a terminal, never in CI. Set `ENVFUSE_NO_UPDATE_CHECK=1` to turn it off.

@@ -1,0 +1,27 @@
+---
+title: Setting Values
+section: Guides
+description: Store a secret with envfuse set.
+---
+
+# Setting Values
+
+`envfuse set` stores a value in the parameter that a variable's `from` points to:
+
+```console
+$ envfuse --var env=dev set DATABASE_URL
+Value for DATABASE_URL:
+Set DATABASE_URL?
+  ssm:///app/dev/DATABASE_URL
+  us-east-1, replaces version 3
+[y/N] y
+Set DATABASE_URL (version 4)
+```
+
+If you leave the value out, envfuse reads it from stdin when something is piped in, and otherwise asks for it without showing it. Prefer those to `set NAME value`, which leaves the secret in your shell history. For a value with several lines, use stdin: `envfuse set TLS_KEY < key.pem`. One line break at the end is dropped.
+
+A new parameter is created as a `SecureString`. An existing one keeps its type, KMS key and tier. To use `set` where there's no terminal, add `--yes`.
+
+You can't set a variable that has no `from`, is pinned to a version or label, or uses an ARN.
+
+It also needs [more AWS permissions](aws.html#permissions) than reading does.
