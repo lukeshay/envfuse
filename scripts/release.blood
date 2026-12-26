@@ -5,6 +5,8 @@
 ///     blood run scripts/release.blood -- notes FILE          print the version in package.blood and write its changelog
 ///                                                            entry to FILE, or print nothing if it has none
 ///     blood run scripts/release.blood -- stamp X.Y.Z         put the version in the source, just before a build
+///     blood run scripts/release.blood -- formula FILE        print the Homebrew formula for the version in package.blood,
+///                                                            with the checksums in FILE
 ///     blood run scripts/release.blood -- check-title TITLE   fail unless TITLE is a conventional commit
 ///
 /// `feat` is a minor bump and a breaking change a major one (a minor one before 1.0). Everything else
@@ -220,6 +222,51 @@ fn notes(path: str) -> str needs { std.sys.Fs } fails { Error } {
     "${v.text()}\n"
 }
 
+fn checksum(sums: str, file: str) -> str fails { Error } {
+    for line in sums.lines() { if line.ends_with("  $file") { return line[0..line.len() - file.len() - 2].clone() } }
+    fail Error { msg: "no checksum for $file" }
+}
+
+fn formula(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    let v = manifest_version()?.text()
+    let sums = read(path)?
+    let base = "$REPO_URL/releases/download/v$v"
+    """
+# Written by envfuse's Release workflow. Changes here are overwritten.
+class Envfuse < Formula
+  desc "Run any command with its secrets loaded as environment variables"
+  homepage "$REPO_URL"
+  version "$v"
+  license "Apache-2.0"
+
+  on_macos do
+    depends_on arch: :arm64
+    url "$base/envfuse-macos-arm64.tar.gz"
+    sha256 "${checksum(sums, "envfuse-macos-arm64.tar.gz")?}"
+  end
+
+  on_linux do
+    on_arm do
+      url "$base/envfuse-linux-arm64.tar.gz"
+      sha256 "${checksum(sums, "envfuse-linux-arm64.tar.gz")?}"
+    end
+    on_intel do
+      url "$base/envfuse-linux-x64.tar.gz"
+      sha256 "${checksum(sums, "envfuse-linux-x64.tar.gz")?}"
+    end
+  end
+
+  def install
+    bin.install "envfuse"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/envfuse version")
+  end
+end
+"""
+}
+
 const TYPES: str = "feat, fix, perf, revert, docs, style, refactor, test, build, ci, chore"
 
 fn check_title(title: str) fails { Error } {
@@ -235,9 +282,10 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.s
         "plan" => std.sys.Stdio.write_out("${plan(first)?.text()}\n") ?? (),
         "apply" => apply(need_version(first)?)?,
         "notes" if args.len() == 2 => std.sys.Stdio.write_out(notes(first)?) ?? (),
+        "formula" if args.len() == 2 => std.sys.Stdio.write_out("${formula(first)?.trim()}\n") ?? (),
         "stamp" => set_version("src/version.blood", "VERSION: str = \"", need_version(first)?)?,
         "check-title" => check_title(first)?,
-        _ => fail Error { msg: "usage: release plan [X.Y.Z] | apply X.Y.Z | notes FILE | stamp X.Y.Z | check-title TITLE" },
+        _ => fail Error { msg: "usage: release plan [X.Y.Z] | apply X.Y.Z | notes FILE | stamp X.Y.Z | formula FILE | check-title TITLE" },
     }
 }
 

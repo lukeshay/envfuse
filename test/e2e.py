@@ -580,11 +580,11 @@ def updates():
     r = run(Home(), ["version"], {"ENVFUSE_HOST": URL})
     check("so does stderr not being a terminal", r.stderr == "" and log == [], (r, log))
 
-    def copy(name="envfuse"):
+    def copy(name="envfuse", folder="opt"):
         """An installed copy, and a link to it."""
         h = Home()
-        os.makedirs(os.path.join(h.dir, "opt"))
-        path, link = os.path.join(h.dir, "opt", name + EXE), os.path.join(h.dir, "envfuse" + EXE)
+        os.makedirs(os.path.join(h.dir, folder))
+        path, link = os.path.join(h.dir, folder, name + EXE), os.path.join(h.dir, "envfuse" + EXE)
         with open(BIN, "rb") as src, open(path, "wb") as dst:
             dst.write(src.read())
         os.chmod(path, 0o755)
@@ -611,6 +611,10 @@ def updates():
     h, path, link = copy("other")
     r = update(h, link)
     check("update refuses a renamed program", r.returncode == 1 and "isn't named envfuse" in r.stderr and holds(path, old), r)
+    if not WINDOWS:
+        h, path, link = copy(folder="Cellar/envfuse/1.0.0/bin")
+        r = update(h, link)
+        check("update leaves Homebrew's copy to Homebrew", r.returncode == 1 and "brew upgrade" in r.stderr and holds(path, old), r)
     good, ASSETS["checksums.txt"] = ASSETS["checksums.txt"], b"0" * 64 + ASSETS["checksums.txt"][64:]
     h, path, link = copy()
     r = update(h, link)

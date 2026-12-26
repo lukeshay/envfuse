@@ -93,6 +93,7 @@ pub fn update() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
     }
     let started = std.sys.Process.self_path() ?? fail err("can't tell where envfuse is installed")
     let path = std.sys.Fs.resolve(started) ?? fail err("can't tell where envfuse is installed")
+    if path.contains("/Cellar/") { fail err("Homebrew installed this copy; run `brew upgrade envfuse` instead") }
     let dir = parent_folder(path) ?? "/"
     if path != join_path(dir, if on_windows() { "envfuse.exe" } else { "envfuse" }) {
         fail err("$path isn't named envfuse, so it can't be updated in place")

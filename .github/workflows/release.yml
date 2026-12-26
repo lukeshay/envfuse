@@ -73,3 +73,29 @@ jobs:
       # Stays a draft, with no tag, until every file is uploaded.
       - name: Tag and publish
         run: gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" dist/*
+
+  homebrew:
+    needs: [check, publish]
+    runs-on: ubuntu-24.04
+    env:
+      TAG: v${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - uses: actions/checkout@v7
+        with:
+          repository: lukeshay/homebrew-tap
+          # A deploy key of the tap, with write access.
+          ssh-key: ${{ secrets.HOMEBREW_TAP_KEY }}
+          path: tap
+      - name: Update the formula
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/checksums.txt" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/checksums.txt"
+          blood run scripts/release.blood -- formula "$RUNNER_TEMP/checksums.txt" > tap/envfuse.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add envfuse.rb
+          git diff --cached --quiet || { git commit -m "envfuse $TAG" && git push; }
