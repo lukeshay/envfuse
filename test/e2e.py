@@ -31,6 +31,10 @@ KEPT = {
     "/app/dev/CUSTOM": {"Type": "SecureString", "KeyId": "alias/mine", "DataType": "text", "Tier": "Advanced", "Version": 7},
     "/app/dev/PLAIN": {"Type": "String", "DataType": "text", "Tier": "Standard", "Version": 7},
 }
+DB = {"username": "admin", "password": "p@ss \"q\" é", "port": 5432, "tls": True, "none": None}
+SECRETS = {"app/dev/token": "plain-token", "app/dev/db": json.dumps(DB), "app/dev/tls-key": "line1\nline2\n"}
+SECRET_ARN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:partner-a1b2c3"
+SECRETS[SECRET_ARN] = '{"token":"by-arn"}'
 log, problems, flaky, puts = [], [], {}, []
 
 
@@ -172,6 +176,8 @@ class Fake(BaseHTTPRequestHandler):
             if puts[-1]["Value"] == "refused":
                 return self.reply(400, {"__type": "ValidationException", "message": "Value 'refused' failed"})
             return self.reply(200, {"Version": 8, "Tier": "Standard"})
+        if self.headers.get("X-Amz-Target", "").startswith("secretsmanager."):
+            return self.secrets(self.headers["X-Amz-Target"].split(".")[1], self.signer(raw, "secretsmanager"), json.loads(body))
         if self.path == "/token":
             q = json.loads(body)
             log.append("oidc")
@@ -199,6 +205,33 @@ class Fake(BaseHTTPRequestHandler):
         esc = key.replace(">", "&gt;")
         act = q["Action"]
         self.reply(200, f"<{act}Response xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"><{act}Result><AssumedRoleUser><AssumedRoleId>A:b</AssumedRoleId><Arn>arn:aws:sts::123456789012:assumed-role/x/y</Arn></AssumedRoleUser><Credentials><AccessKeyId>{esc}</AccessKeyId><SecretAccessKey>secret-{esc}</SecretAccessKey><SessionToken>tok+/=</SessionToken><Expiration>{now(3600)}</Expiration></Credentials></{act}Result></{act}Response>", "text/xml")
+
+    def secrets(self, action, key, asked):
+        name = asked.get("SecretId", asked.get("Name"))
+        region = self.headers["Authorization"].split("/")[2]
+        log.append(f"{action}:{name}:{region}")
+        if key == "DENIED":
+            return self.reply(400, {"__type": "AccessDeniedException", "Message": "User is not authorized"})
+        if flaky.get("secrets", 0) > 0:
+            flaky["secrets"] -= 1
+            return self.reply(400, {"__type": "ThrottlingException", "message": "Rate exceeded"})
+        if name == "app/dev/deleted":
+            return self.reply(400, {"__type": "InvalidRequestException", "Message": "You can't perform this operation on the secret because it was marked for deletion."})
+        if action in ("GetSecretValue", "DescribeSecret"):
+            if name == "app/dev/binary":
+                return self.reply(200, {"Name": name, "SecretBinary": "AAEC"})
+            if name not in SECRETS:
+                return self.reply(400, {"__type": "ResourceNotFoundException", "Message": "Secrets Manager can't find the specified secret."})
+            return self.reply(200, {"Name": name, **({"SecretString": SECRETS[name]} if action == "GetSecretValue" else {})})
+        token = asked.pop("ClientRequestToken", "")
+        if not 32 <= len(token) <= 64:
+            problems.append(f"bad ClientRequestToken {token!r}")
+        if action != ("PutSecretValue" if name in SECRETS else "CreateSecret"):
+            problems.append(f"{action} on {name}")
+        puts.append(asked)
+        if "refused" in asked["SecretString"]:
+            return self.reply(400, {"__type": "InvalidParameterException", "Message": f"Bad value {asked['SecretString']}"})
+        self.reply(200, {"Name": name, "VersionId": "version-id"})
 
     def check_dpop(self):
         try:
@@ -493,10 +526,46 @@ def cli():
     ]:
         r = go(bad, ["--", "true"])
         check(f"config: {name}", r.returncode == 1 and why in r.stderr, r)
+    secrets(go)
     schema(go)
     h = Home(files={"sub/deep/x": ""})
     r = subprocess.run([BIN, "--", "printenv", "WHO"], cwd=os.path.join(h.dir, "sub/deep"), env=h.env(ENV), capture_output=True, text=True)
     check("config is found in a parent folder", r.stdout == "ENV\n", r)
+
+
+def secrets(go):
+    s = "secretsmanager://"
+    conf = {"defaults": {"secretsmanager": {"region": "eu-west-1"}, "ssm": {"region": "us-east-1"}}, "env": {
+        "TOKEN": s + "app/dev/token", "DB_USER": s + "app/dev/db#username", "DB_PASS": s + "app/dev/db#password", "DB_PORT": s + "app/dev/db#port",
+        "DB_TLS": s + "app/dev/db#tls", "PARTNER": f"{s}{SECRET_ARN}#token", "TLS_KEY": s + "app/dev/tls-key", "P1": "ssm:///app/dev/P1",
+        "NONE": {"from": s + "app/dev/db#none", "default": "d1"}, "NO_KEY": {"from": s + "app/dev/db#nope", "default": "d2"},
+        "NO_SECRET": {"from": s + "app/dev/nope", "optional": True}}}
+    dump = [sys.executable, "-c", "import os, json; print(json.dumps(dict(os.environ)))"]
+    log.clear()
+    r = go(conf, ["--", *dump], env={"AWS_REGION": ""})
+    got = json.loads(r.stdout or "{}")
+    check("secrets, their keys and parameters load together", {k: got.get(k) for k in conf["env"]} == {
+        "TOKEN": "plain-token", "DB_USER": "admin", "DB_PASS": DB["password"], "DB_PORT": "5432", "DB_TLS": "true", "PARTNER": "by-arn",
+        "TLS_KEY": "line1\nline2\n", "P1": "value-1", "NONE": "d1", "NO_KEY": "d2", "NO_SECRET": None}, r)
+    names = ["app/dev/token", "app/dev/db", SECRET_ARN, "app/dev/tls-key", "app/dev/nope"]
+    check("each secret is fetched once, in its own region", log == ["ssm:1", *(f"GetSecretValue:{n}:eu-west-1" for n in names)], log)
+    log.clear()
+    r = go({"env": {"A": s + "app/dev/token"}}, ["--", "printenv", "A"])
+    check("AWS_REGION covers secrets, and SSM isn't called", r.stdout == "plain-token\n" and log == ["GetSecretValue:app/dev/token:us-west-2"], (r, log))
+    r = go({"env": {"A": s + "app/dev/token"}}, ["--", "true"], env={"AWS_REGION": "", "AWS_DEFAULT_REGION": ""})
+    check("a missing region names the right setting", r.returncode == 1 and "defaults.secretsmanager.region" in r.stderr, r)
+    flaky["secrets"] = 2
+    r = go({"env": {"A": s + "app/dev/token"}}, ["--", "printenv", "A"])
+    check("throttled secrets are retried", r.stdout == "plain-token\n", r)
+    r = go({"env": {"A": s + "app/dev/nope", "B": s + "app/dev/db#nope", "C": "ssm:///nope"}}, ["--", "true"])
+    check("missing secrets and keys are listed", r.returncode == 1 and all(x in r.stderr for x in ("A (secretsmanager://app/dev/nope)", "B (secretsmanager://app/dev/db#nope)", "C (ssm:///nope)")), r)
+    for name, uri, why, env in [
+        ("a key of plain text", "app/dev/token#x", "isn't a JSON object", {}), ("a binary secret", "app/dev/binary", "is binary", {}),
+        ("a deleted secret", "app/dev/deleted", "marked for deletion", {}),
+        ("denied access", "app/dev/token", "GetSecretValue failed for app/dev/token (credentials from env): AccessDeniedException", {"AWS_ACCESS_KEY_ID": "DENIED", "AWS_SECRET_ACCESS_KEY": "secret-DENIED"}),
+    ]:
+        r = go({"env": {"A": {"from": s + uri, "optional": True}}}, ["--", "true"], env=env)
+        check(f"{name} is an error, even if optional", r.returncode == 1 and why in r.stderr and "plain-token" not in r.stderr, r)
 
 
 def schema(go):
@@ -521,6 +590,8 @@ def schema(go):
         ("include number", entry({"default": "", "include": 1}), False), ("include text", entry({"default": "", "include": "true"}), False), ("include alone", entry({"include": True}), False),
         ("dashed var name", {"vars": {"log-level": {}}, "env": {}}, True), ("spaced var name", {"vars": {"a b": {}}, "env": {}}, False), ("var named true", {"vars": {"true": {}}, "env": {}}, False),
         ("unknown source", entry("vault:///a"), False), ("no source", entry("/a/b"), False), ("empty name", entry("ssm://"), False),
+        ("secret", entry({"from": "secretsmanager://a#b", "include": False}), True), ("empty secret name", entry("secretsmanager://"), False), ("secret key alone", entry("secretsmanager://#b"), False), ("empty secret key", entry("secretsmanager://a#"), False),
+        ("secrets region", {"defaults": {"secretsmanager": {"region": "us-east-1"}}, "env": {}}, True), ("secrets region typo", {"defaults": {"secretsmanager": {"regoin": "x"}}, "env": {}}, False),
         ("name with =", {"env": {"A=B": {"default": "x"}}}, False), ("empty variable name", {"env": {"": {"default": "x"}}}, False),
         ("var with nothing", var({}), True), ("var bad type", var({"type": "int"}), False), ("var from object", var({"from": {}}), False),
         ("var source empty", var({"from": [{}]}), False), ("var source double", var({"from": [{"env": "A", "file": "b"}]}), False),
@@ -533,6 +604,7 @@ def schema(go):
             got = dict(l.split("=", 1) for l in x.stdout.splitlines() if l.split("=")[0] in example["env"])
             check("example sets what it should", got == {
                 "DATABASE_URL": "db", "SHARED_API_KEY": "shared", "PINNED_KEY": "sign", "PARTNER_TOKEN": "by-arn",
+                "STRIPE_KEY": "plain-token", "DB_USER": "admin", "DB_PASSWORD": DB["password"],
                 "LOG_LEVEL": "info", "CACHE_PREFIX": "app-dev", "MAX_CONNECTIONS": "10", "APP_ENV": "dev", "PORT": "3000",
                 "TELEMETRY": "false", "PRIVILEGED_PORT": "false", "LOG_FORMAT": '{"env":"dev"}'}, x)
             x = go(conf, ["--var", "debug=yes", "--", "sh", "-c", 'echo "$DEBUG_TOKEN|${PAGER_KEY-unset}"'])
@@ -546,7 +618,9 @@ def setting():
     print("set")
     conf = {"vars": {"env": {"from": [{"env": "ENVIRONMENT"}, {"value": "dev"}]}}, "defaults": {"ssm": {"region": "us-east-1"}},
             "env": {"NEW": {"from": "ssm:///app/{env}/NEW", "include": False}, "CUSTOM": "ssm:///app/{env}/CUSTOM", "PLAIN": "ssm:///app/{env}/PLAIN",
-                    "PINNED": "ssm:///app/PINNED:3", "ARN": "ssm://arn:aws:ssm:us-east-1:123456789012:parameter/x", "FIXED": {"default": "x"}}}
+                    "PINNED": "ssm:///app/PINNED:3", "ARN": "ssm://arn:aws:ssm:us-east-1:123456789012:parameter/x", "FIXED": {"default": "x"},
+                    "SECRET": "secretsmanager://app/{env}/token", "NEW_SECRET": "secretsmanager://app/{env}/new", "DB_PASS": "secretsmanager://app/{env}/db#password",
+                    "DB_NAME": "secretsmanager://app/{env}/db#name", "NEW_KEY": "secretsmanager://app/{env}/new#k", "PLAIN_KEY": "secretsmanager://app/{env}/token#k", "SECRET_ARN": "secretsmanager://" + SECRET_ARN}}
 
     def home():
         return Home(files={"conf.json": json.dumps(conf)})
@@ -584,6 +658,27 @@ def setting():
     check("an error never shows the value", r.returncode == 1 and "PutParameter refused the value" in r.stderr and "'refused'" not in r.stderr, r)
     r = put(["set", "NEW", "v"], start_new_session=True)
     check("no terminal to confirm at needs --yes", r.returncode == 1 and "add --yes" in r.stderr and puts == [], (r, puts))
+    r = put(["set", "SECRET", "v", "-y"])
+    check("set updates a secret", r.stdout == "Set SECRET (version version-id)\n" and puts == [{"SecretId": "app/dev/token", "SecretString": "v"}], (r, puts))
+    r = put(["set", "NEW_SECRET", "v", "-y"])
+    check("set creates a secret", r.returncode == 0 and puts == [{"Name": "app/dev/new", "SecretString": "v"}], (r, puts))
+    for name, want in [("DB_PASS", {**DB, "password": 'n"w'}), ("DB_NAME", {**DB, "name": 'n"w'})]:
+        r = put(["set", name, 'n"w', "-y"])
+        check(f"set {name} keeps the secret's other keys", len(puts) == 1 and puts[0]["SecretId"] == "app/dev/db" and json.loads(puts[0]["SecretString"]) == want, (r, puts))
+    r = put(["set", "NEW_KEY", "v", "-y"])
+    check("set creates a secret with one key", puts == [{"Name": "app/dev/new", "SecretString": '{"k":"v"}'}], (r, puts))
+    r = put(["set", "SECRET", "-y"], input="x" * 9000)
+    check("a secret can be longer than a parameter", len(puts) == 1 and len(puts[0]["SecretString"]) == 9000, r)
+    for name, args, why, kw in [
+        ("a key of plain text", ["PLAIN_KEY", "v"], "isn't a JSON object", {}), ("a secret's ARN", ["SECRET_ARN", "v"], "uses an ARN", {}),
+        ("a secret that's too long", ["SECRET"], "over Secrets Manager's 64 KB limit", {"input": "x" * 66000}),
+        ("a whole secret that's too long", ["DB_PASS"], "over Secrets Manager's 64 KB limit", {"input": "x" * 65500}),
+    ]:
+        r = put(["set", "-y", *args], **kw)
+        check(f"set refuses {name}", r.returncode == 1 and why in r.stderr and puts == [], (r, puts))
+    for name in ("SECRET", "DB_PASS"):
+        r = put(["set", name, 'refused"', "-y"])
+        check(f"an error never shows the value of {name}", r.returncode == 1 and "PutSecretValue refused the value" in r.stderr and 'refused\\"' not in r.stderr and DB["username"] not in r.stderr, r)
     if WINDOWS:
         return
 
@@ -622,6 +717,10 @@ def setting():
     check("set shows where it goes", code == 0 and "Set CUSTOM?\n  ssm:///app/dev/CUSTOM\n  us-west-2, replaces version 7\n[y/N] " in seen and len(puts) == 1, (code, seen, puts))
     code, seen = ask(["set", "NEW", "v"], [(b"us-west-2, new\r\n[y/N] ", b"\n")])
     check("only yes sets it", code == 1 and "Nothing was set." in seen and puts == [], (code, seen, puts))
+    code, seen = ask(["set", "DB_PASS", "v"], [(b"secretsmanager://app/dev/db#password\r\n  us-west-2, replaces the current value\r\n[y/N] ", b"y\n")])
+    check("set shows which key it replaces", code == 0 and len(puts) == 1, (code, seen, puts))
+    code, seen = ask(["set", "DB_NAME", "v"], [(b"us-west-2, adds a key to the secret\r\n[y/N] ", b"n\n")])
+    check("and says when it adds one", code == 1 and puts == [], (code, seen, puts))
     code, seen = ask(["set", "NEW"], [(b"Value for NEW: ", b"hush\r"), (b"[y/N] ", b"yes\n")])
     check("set asks for the value without showing it", code == 0 and "hush" not in seen and puts == [{**new, "Value": "hush"}], (code, seen, puts))
     code, seen = ask(["set", "NEW"], [(b"[y/N] ", b"y\n")], stdin=b"piped\n")

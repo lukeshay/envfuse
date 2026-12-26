@@ -8,11 +8,18 @@ description: The permissions, region and credentials that envfuse uses.
 
 ## Permissions
 
-envfuse needs permission for `ssm:GetParameters`, plus `kms:Decrypt` if your parameters use your own KMS key. `envfuse set` needs `ssm:DescribeParameters` and `ssm:PutParameter`, plus `kms:Encrypt` for your own KMS key (`kms:GenerateDataKey` in the advanced tier).
+You only need the ones for the sources you use:
+
+| | SSM | Secrets Manager |
+|---|---|---|
+| Running a command | `ssm:GetParameters` | `secretsmanager:GetSecretValue` |
+| `envfuse set` | `ssm:DescribeParameters`, `ssm:PutParameter` | `secretsmanager:DescribeSecret`, `secretsmanager:PutSecretValue`, and `secretsmanager:CreateSecret` for new secrets. To set one key, `secretsmanager:GetSecretValue` too |
+
+If you use your own KMS key, you also need `kms:Decrypt` to read. To set, you need `kms:Encrypt` for SSM (`kms:GenerateDataKey` in the advanced tier), or `kms:GenerateDataKey` and `kms:Decrypt` for Secrets Manager.
 
 ## Region
 
-envfuse uses the first of `AWS_REGION`, `defaults.ssm.region`, `AWS_DEFAULT_REGION` and your profile's region.
+envfuse uses the first of `AWS_REGION`, the source's region in [`defaults`](../basics/configuration.html#defaults), `AWS_DEFAULT_REGION` and your profile's region.
 
 ## Credentials
 

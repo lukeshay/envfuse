@@ -1,6 +1,6 @@
 # envfuse
 
-Run any command with its secrets loaded as environment variables. You list the variables in a JSON file, and envfuse fetches them from AWS SSM Parameter Store, sets them, and starts your command.
+Run any command with its secrets loaded as environment variables. You list the variables in a JSON file, and envfuse fetches them from AWS SSM Parameter Store or Secrets Manager, sets them, and starts your command.
 
 ```sh
 envfuse --var env=dev -- npm start

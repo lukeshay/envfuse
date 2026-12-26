@@ -26,9 +26,15 @@ pub struct EnvEntry {
     pub fallback: Option<str>
 }
 
+/// `defaults.<source>.region`
+pub struct Regions {
+    pub ssm: Option<str>
+    pub secrets: Option<str>
+}
+
 pub struct Config {
     pub vars: Vec<VarDecl>
-    pub ssm_region: Option<str>
+    pub regions: Regions
     pub env: Vec<EnvEntry>
 }
 
@@ -136,6 +142,13 @@ priv fn parse_entry(name: str, v: std.json.Value) -> EnvEntry fails { Error } {
     }
 }
 
+priv fn parse_region(defaults: std.json.Value, scheme: str) -> Option<str> fails { Error } {
+    let s = defaults.get_view(scheme) ?? return .None
+    only_keys(s, "defaults.$scheme", ["region"])?
+    let r = s.get_view("region") ?? return .None
+    .Some(text_of(r, "defaults.$scheme.region")?)
+}
+
 pub fn Config.parse(text: str) -> Config fails { Error } {
     let root = try { std.json.Value.parse(text)? } catch {
         std.json.Bad { .. } => fail err("not valid JSON"),
@@ -147,20 +160,18 @@ pub fn Config.parse(text: str) -> Config fails { Error } {
             if v.get_view(name) is .Some(item) { vars.push(parse_var(name, item)?) }
         }
     }
-    let ssm_region: Option<str> = .None
+    let regions = Regions { ssm: .None, secrets: .None }
     if root.get_view("defaults") is .Some(d) {
-        only_keys(d, "defaults", ["ssm"])?
-        if d.get_view("ssm") is .Some(s) {
-            only_keys(s, "defaults.ssm", ["region"])?
-            if s.get_view("region") is .Some(r) { ssm_region = .Some(text_of(r, "defaults.ssm.region")?) }
-        }
+        only_keys(d, "defaults", ["ssm", "secretsmanager"])?
+        regions.ssm = parse_region(d, "ssm")?
+        regions.secrets = parse_region(d, "secretsmanager")?
     }
     let env: Vec<EnvEntry> = []
     let e = root.get_view("env") ?? fail err("config needs an env object")
     for name in object_keys(e, "env")? {
         if e.get_view(name) is .Some(item) { env.push(parse_entry(name, item)?) }
     }
-    Config { vars, ssm_region, env }
+    Config { vars, regions, env }
 }
 
 /// Resolves every var: `--var` first, then its `from` list in order. Empty env vars and files count
