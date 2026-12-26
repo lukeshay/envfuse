@@ -26,7 +26,12 @@ KEY = ec.generate_private_key(ec.SECP256R1())
 PARAMS = {f"/app/dev/P{i}": f"value-{i}" for i in range(25)}
 PARAMS |= {"/app/dev/DATABASE_URL": "db", "shared-api-key": "shared", "/app/dev/SIGNING_KEY": "sign", "/app/dev/DEBUG_TOKEN": "dbg"}
 PARAMS["/app/dev/TRICKY"] = "line1\nline2\t\"q\" $HOME é = {x}"
-log, problems, flaky = [], [], {}
+# What DescribeParameters knows of the parameters that `set` updates.
+KEPT = {
+    "/app/dev/CUSTOM": {"Type": "SecureString", "KeyId": "alias/mine", "DataType": "text", "Tier": "Advanced", "Version": 7},
+    "/app/dev/PLAIN": {"Type": "String", "DataType": "text", "Tier": "Standard", "Version": 7},
+}
+log, problems, flaky, puts = [], [], {}, []
 
 
 def now(delta=0):
@@ -150,6 +155,23 @@ class Fake(BaseHTTPRequestHandler):
                     found.append(p)
             got = known | {p["Name"] + p.get("Selector", "") for p in found}
             return self.reply(200, {"Parameters": found[::-1], "InvalidParameters": [n for n in asked["Names"] if n not in got]})
+        if self.headers.get("X-Amz-Target") == "AmazonSSM.DescribeParameters":
+            key, asked = self.signer(raw, "ssm"), json.loads(body)
+            if key == "DENIED":
+                return self.reply(400, {"__type": "AccessDeniedException", "Message": "User is not authorized"})
+            name = asked["ParameterFilters"][0]["Values"][0]
+            if asked["ParameterFilters"] != [{"Key": "Name", "Option": "Equals", "Values": [name]}]:
+                problems.append(f"bad DescribeParameters input {asked}")
+            # Like the real one, which can give an empty page before the one with the answer.
+            if "NextToken" not in asked:
+                return self.reply(200, {"Parameters": [], "NextToken": 'more"'})
+            return self.reply(200, {"Parameters": [{"Name": name, **KEPT[name]}] if name in KEPT else []})
+        if self.headers.get("X-Amz-Target") == "AmazonSSM.PutParameter":
+            self.signer(raw, "ssm")
+            puts.append(json.loads(body))
+            if puts[-1]["Value"] == "refused":
+                return self.reply(400, {"__type": "ValidationException", "message": "Value 'refused' failed"})
+            return self.reply(200, {"Version": 8, "Tier": "Standard"})
         if self.path == "/token":
             q = json.loads(body)
             log.append("oidc")
@@ -520,6 +542,92 @@ def schema(go):
         check(f"schema agrees: {name}", valid(conf) == ok == (r.returncode == 0), f"want {ok}, schema {valid(conf)}, cli {r}")
 
 
+def setting():
+    print("set")
+    conf = {"vars": {"env": {"from": [{"env": "ENVIRONMENT"}, {"value": "dev"}]}}, "defaults": {"ssm": {"region": "us-east-1"}},
+            "env": {"NEW": {"from": "ssm:///app/{env}/NEW", "include": False}, "CUSTOM": "ssm:///app/{env}/CUSTOM", "PLAIN": "ssm:///app/{env}/PLAIN",
+                    "PINNED": "ssm:///app/PINNED:3", "ARN": "ssm://arn:aws:ssm:us-east-1:123456789012:parameter/x", "FIXED": {"default": "x"}}}
+
+    def home():
+        return Home(files={"conf.json": json.dumps(conf)})
+
+    def put(args, env=None, **kw):
+        puts.clear()
+        return run(home(), ["-c", "conf.json", *args], {**ENV, **(env or {})}, **{"input": "", **kw})
+
+    new = {"Name": "/app/dev/NEW", "Value": "v", "Overwrite": True, "Type": "SecureString"}
+    r = put(["set", "NEW", "v", "--yes"])
+    check("set creates a SecureString", r.returncode == 0 and r.stdout == "Set NEW (version 8)\n" and puts == [new], (r, puts))
+    r = put(["--var", "env=prod", "set", "-y", "NEW", "v"], {"NEW": "mine"})
+    check("set uses vars, even if the variable is already set", puts == [{**new, "Name": "/app/prod/NEW"}], (r, puts))
+    r = put(["set", "CUSTOM", "v", "-y"])
+    check("set keeps the key, type and tier", puts == [{"Name": "/app/dev/CUSTOM", "Value": "v", "Overwrite": True, "Type": "SecureString", "KeyId": "alias/mine", "DataType": "text", "Tier": "Advanced"}], (r, puts))
+    r = put(["set", "PLAIN", "v", "-y"])
+    check("a String stays one", puts == [{"Name": "/app/dev/PLAIN", "Value": "v", "Overwrite": True, "Type": "String", "DataType": "text"}], (r, puts))
+    tricky = PARAMS["/app/dev/TRICKY"] + "\n"
+    r = put(["set", "NEW", "-y"], input=tricky + "\n", encoding="utf-8")
+    check("set reads stdin", len(puts) == 1 and puts[0]["Value"] == tricky.replace("\n", "\r\n" if WINDOWS else "\n"), (r, puts))
+    r = put(["set", "NEW", "-y", "--", "-v"])
+    check("a value can start with a dash", len(puts) == 1 and puts[0]["Value"] == "-v", (r, puts))
+    for name, args, why, kw in [
+        ("unknown name", ["NOPE", "v"], "NOPE is not in env", {}),
+        ("no from", ["FIXED", "v"], "env.FIXED has no from", {}),
+        ("a pinned version", ["PINNED", "v"], "pinned to a version", {}),
+        ("an ARN", ["ARN", "v"], "uses an ARN", {}),
+        ("nothing on stdin", ["NEW"], "the value is empty", {}),
+        ("too long", ["NEW"], "over SSM's 8 KB limit", {"input": "x" * 9000}),
+        ("a denied lookup", ["NEW", "v"], "DescribeParameters failed", {"env": {"AWS_ACCESS_KEY_ID": "DENIED", "AWS_SECRET_ACCESS_KEY": "secret-DENIED"}}),
+    ]:
+        r = put(["set", "-y", *args], **kw)
+        check(f"set refuses {name}", r.returncode == 1 and why in r.stderr and puts == [], (r, puts))
+    r = put(["set", "NEW", "refused", "-y"])
+    check("an error never shows the value", r.returncode == 1 and "PutParameter refused the value" in r.stderr and "'refused'" not in r.stderr, r)
+    r = put(["set", "NEW", "v"], start_new_session=True)
+    check("no terminal to confirm at needs --yes", r.returncode == 1 and "add --yes" in r.stderr and puts == [], (r, puts))
+    if WINDOWS:
+        return
+
+    def ask(args, typed, stdin=None):
+        """Runs in its own terminal, typing each answer once its prompt shows."""
+        import pty
+
+        puts.clear()
+        h = home()
+        pid, fd = pty.fork()
+        if pid == 0:
+            if stdin is not None:
+                r, w = os.pipe()
+                os.write(w, stdin)
+                os.close(w)
+                os.dup2(r, 0)
+            os.chdir(h.dir)
+            os.execve(BIN, [BIN, "-c", "conf.json", *args], h.env(ENV))
+        seen = b""
+        for prompt, answer in [*typed, (None, b"")]:
+            while prompt is None or prompt not in seen:
+                try:
+                    got = os.read(fd, 65536)
+                except OSError:
+                    got = b""
+                if not got:
+                    break
+                seen += got
+            if prompt is not None:
+                os.write(fd, answer)
+        code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        os.close(fd)
+        return code, seen.decode().replace("\r\n", "\n")
+
+    code, seen = ask(["set", "CUSTOM", "v"], [(b"[y/N] ", b"y\n")])
+    check("set shows where it goes", code == 0 and "Set CUSTOM?\n  ssm:///app/dev/CUSTOM\n  us-west-2, replaces version 7\n[y/N] " in seen and len(puts) == 1, (code, seen, puts))
+    code, seen = ask(["set", "NEW", "v"], [(b"us-west-2, new\r\n[y/N] ", b"\n")])
+    check("only yes sets it", code == 1 and "Nothing was set." in seen and puts == [], (code, seen, puts))
+    code, seen = ask(["set", "NEW"], [(b"Value for NEW: ", b"hush\r"), (b"[y/N] ", b"yes\n")])
+    check("set asks for the value without showing it", code == 0 and "hush" not in seen and puts == [{**new, "Value": "hush"}], (code, seen, puts))
+    code, seen = ask(["set", "NEW"], [(b"[y/N] ", b"y\n")], stdin=b"piped\n")
+    check("a piped value is still confirmed at the terminal", code == 0 and puts == [{**new, "Value": "piped"}], (code, seen, puts))
+
+
 def on_terminal(h, args, env):
     """Runs with stderr on a terminal. Gives (exit code, stdout, stderr)."""
     import pty
@@ -632,6 +740,7 @@ def batch_files():
 
 credentials()
 cli()
+setting()
 updates()
 if WINDOWS:
     batch_files()

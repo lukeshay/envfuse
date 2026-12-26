@@ -4,19 +4,27 @@ namespace envfuse
 /// `GetParameters` takes at most this many names.
 priv const SSM_BATCH: u64 = 10
 
+priv fn ssm_call(c: Creds, area: str, action: str, body: str) -> Reply needs { http.Client, std.sys.Env, std.sys.Clock } fails { Error } {
+    let base = endpoint(.Ssm, area)?
+    let headers = sign_post(c, area, "ssm", url_host(base), [
+        ("content-type", "application/x-amz-json-1.1"),
+        ("x-amz-target", "AmazonSSM.$action"),
+    ], body, amz_date(std.sys.Clock.wall()))
+    call(.Post, "$base/", headers, body)?
+}
+
+priv fn ssm_problem(c: Creds, action: str, r: Reply) -> str {
+    "SSM $action failed (credentials from ${c.via}): ${aws_problem(r)}"
+}
+
 /// Decrypted values by requested name. Parameters that don't exist are left out.
 pub fn ssm_get(c: Creds, area: str, names: Vec<str>) -> Map<str, str> needs { http.Client, std.sys.Env, std.sys.Clock } fails { Error } {
-    let base = endpoint(.Ssm, area)?
     let out: Map<str, str> = Map.new()
     let at: u64 = 0
     while at < names.len() {
         let batch = names.slice(at, std.num.min(at + SSM_BATCH, names.len()))
-        let headers = sign_post(c, area, "ssm", url_host(base), [
-            ("content-type", "application/x-amz-json-1.1"),
-            ("x-amz-target", "AmazonSSM.GetParameters"),
-        ], ssm_body(batch), amz_date(std.sys.Clock.wall()))
-        let r = call(.Post, "$base/", headers, ssm_body(batch))?
-        if r.status != 200 { fail err("SSM GetParameters failed (credentials from ${c.via}): ${aws_problem(r)}") }
+        let r = ssm_call(c, area, "GetParameters", ssm_body(batch))?
+        if r.status != 200 { fail err(ssm_problem(c, "GetParameters", r)) }
         read_parameters(r.body, batch, mut out)?
         at += SSM_BATCH
     }
@@ -46,4 +54,58 @@ pub fn read_parameters(body: str, asked: Vec<str>, mut out: Map<str, str>) fails
             if a == "$name$selector" || (!arn.is_empty() && a == "$arn$selector") { out.insert(a.clone(), value.clone()) }
         }
     }
+}
+
+/// What an update has to repeat, or SSM resets it.
+pub struct Kept {
+    pub version: i64
+    pub fields: Vec<(str, str)>
+}
+
+/// `.None` if the parameter doesn't exist.
+pub fn ssm_describe(c: Creds, area: str, name: str) -> Option<Kept> needs { http.Client, std.sys.Env, std.sys.Clock } fails { Error } {
+    let filter = "\"ParameterFilters\":[{\"Key\":\"Name\",\"Option\":\"Equals\",\"Values\":[${json_str(name).encode()}]}]"
+    let next = ""
+    loop {
+        let r = ssm_call(c, area, "DescribeParameters", "{$filter$next}")?
+        if r.status != 200 { fail err(ssm_problem(c, "DescribeParameters", r)) }
+        let v = std.json.Value.parse(r.body) ?? fail err("SSM returned an unreadable response")
+        let list = v.get_view("Parameters") ?? fail err("SSM returned no Parameters")
+        if list.at_view(0) is .Some(p) { return .Some(read_kept(p)?) }
+        // A page can be empty and still not be the last.
+        let token = get_str(v, "NextToken") ?? return .None
+        next = ",\"NextToken\":${json_str(token).encode()}"
+    }
+}
+
+pub fn read_kept(p: std.json.Value) -> Kept fails { Error } {
+    let version = p.get_view("Version") ?? fail err("SSM returned no Version")
+    let out = Kept { version: version.as_i64() ?? 0, fields: [] }
+    for key in ["Type", "KeyId", "DataType"] {
+        if get_str(p, key) is .Some(x) { out.fields.push((key.clone(), x)) }
+    }
+    // Left out otherwise, so the account's default still applies.
+    if (get_str(p, "Tier") ?? "") == "Advanced" { out.fields.push(("Tier", "Advanced")) }
+    out
+}
+
+/// Creates the parameter as a `SecureString`, or updates it as it is. Gives the new version.
+pub fn ssm_put(c: Creds, area: str, name: str, value: str, old: Option<Kept>) -> i64 needs { http.Client, std.sys.Env, std.sys.Clock } fails { Error } {
+    let body = std.json.object()
+    body.push("Name", json_str(name))
+    body.push("Value", json_str(value))
+    body.push("Overwrite", std.json.Value.Bool(true))
+    if old is .Some(k) {
+        for f in k.fields { body.push(f.0, json_str(f.1)) }
+    } else {
+        body.push("Type", json_str("SecureString"))
+    }
+    let r = ssm_call(c, area, "PutParameter", body.finish().encode())?
+    if r.status != 200 {
+        let problem = ssm_problem(c, "PutParameter", r)
+        fail err(if problem.contains(value) { "SSM PutParameter refused the value" } else { problem })
+    }
+    let v = std.json.Value.parse(r.body) ?? fail err("SSM returned an unreadable response")
+    let version = v.get_view("Version") ?? fail err("SSM returned no Version")
+    version.as_i64() ?? 0
 }

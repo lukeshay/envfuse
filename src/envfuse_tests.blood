@@ -56,6 +56,23 @@ test "templates take expressions" {
     for bad in ["{n > 5} || {n > 6}", "{env}", "{n > 5", "", "}", "{{n > 5}}"] { assert (try render_bool(bad, v)).is_err() }
 }
 
+test "set takes a name and maybe a value" {
+    let a = parse_args(["--var", "env=dev", "set", "KEY", "v", "--profile=p", "-y"])?
+    assert a.set && a.yes && a.words == ["KEY", "v"] && a.vars.get_cloned("env") == .Some("dev") && a.profile == .Some("p")
+    assert parse_args(["set", "KEY", "--", "-v"])?.words == ["KEY", "-v"]
+    assert parse_args(["set", "update"])?.words == ["update"]
+    assert (try parse_args(["set"])).is_err()
+    assert (try parse_args(["set", "K", "v", "w"])).is_err()
+    assert (try parse_args(["-y", "--", "set"])).is_err()
+}
+
+test "only the last line break is dropped" {
+    assert without_line_break("a\n") == "a"
+    assert without_line_break("a\r\n") == "a"
+    assert without_line_break(" a\n\n") == " a\n"
+    assert without_line_break("") == ""
+}
+
 test "var types are checked" {
     for off in ["", "FALSE", "0", "no", "Off"] { assert Var.parse("b", .Boolean, off)?.text == "false" }
     for on in ["true", "1", "yes", "on", "woodpecker"] { assert Var.parse("b", .Boolean, on)?.text == "true" }
