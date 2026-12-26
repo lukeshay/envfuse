@@ -1,5 +1,8 @@
 name: Setup envfuse
 description: Install the envfuse CLI and add it to PATH
+branding:
+  icon: lock
+  color: green
 inputs:
   version:
     description: Version to install. Defaults to the version this action is pinned to.
