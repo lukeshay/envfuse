@@ -46,7 +46,7 @@ jobs:
       - if: ${{ !inputs.version }}
         uses: actions/cache@v6
         with:
-          path: .blood
+          path: ~/.blood-store
           key: blood-${{ matrix.name }}-${{ hashFiles('.github/actions/setup-blood/action.yml') }}-${{ hashFiles('src/**', 'scripts/**', 'package.blood', 'package.lock') }}
           restore-keys: blood-${{ matrix.name }}-${{ hashFiles('.github/actions/setup-blood/action.yml') }}-
       - run: blood pkg fetch
