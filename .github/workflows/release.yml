@@ -1,11 +1,16 @@
-# Releases the version in package.blood once it's in the changelog, unless it's already released.
+# Releases the version in package.blood if it's in the changelog and not yet released. Otherwise opens
+# the release PR, or updates the open one.
 name: Release
 
 on:
   push:
     branches: [main]
-  # To try again after a failure.
+  # To try again after a failure, or to choose the version.
   workflow_dispatch:
+    inputs:
+      version:
+        description: Version for the release PR, such as 1.0.0. Leave empty to work it out from the commits.
+        default: ""
 
 permissions:
   contents: read
@@ -26,17 +31,64 @@ jobs:
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
+          CHOSEN: ${{ inputs.version }}
         run: |
           version=$(blood run scripts/release.blood -- notes "$RUNNER_TEMP/notes.md")
           released=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name')
-          if [ -z "$version" ]; then
-            echo "Nothing to release: the version in package.blood is not in the changelog." >> "$GITHUB_STEP_SUMMARY"
-          elif grep -Fxq "v$version" <<< "$released"; then
-            echo "Nothing to release: v$version is already out." >> "$GITHUB_STEP_SUMMARY"
-          else
+          if [ -z "$CHOSEN" ] && [ -n "$version" ] && ! grep -Fxq "v$version" <<< "$released"; then
             echo "version=$version" >> "$GITHUB_OUTPUT"
             echo "Releasing v$version" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  prepare:
+    needs: check
+    if: ${{ !needs.check.outputs.version }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+      BRANCH: release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-blood
+      - name: Find the open PR
+        run: |
+          # Forks can have a branch with this name too.
+          gh pr list --head "$BRANCH" --state open --json url,title,isCrossRepository \
+            --jq 'map(select(.isCrossRepository | not)) | .[0] // empty' > "$RUNNER_TEMP/pr.json"
+          echo "PR_URL=$(jq -r .url "$RUNNER_TEMP/pr.json")" >> "$GITHUB_ENV"
+      - name: Update the version and changelog
+        run: |
+          version=$(blood run scripts/release.blood -- plan "$VERSION")
+          # A push keeps a higher version that was chosen by hand.
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            open=$(jq -r '.title | capture("^chore\\(release\\): v(?<v>[0-9]+\\.[0-9]+\\.[0-9]+)$").v' "$RUNNER_TEMP/pr.json")
+            version=$(printf '%s\n' "$version" "$open" | sort -V | tail -n 1)
+          fi
+          blood run scripts/release.blood -- apply "$version"
+          blood run scripts/release.blood -- notes "$RUNNER_TEMP/notes.md"
+          echo "TITLE=chore(release): v$version" >> "$GITHUB_ENV"
+      - name: Push the branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md package.blood
+          git commit -m "$TITLE"
+          git push --force origin "HEAD:refs/heads/$BRANCH"
+      - name: Open the PR, or update the open one
+        run: |
+          { echo "Merging this releases it."; echo; cat "$RUNNER_TEMP/notes.md"; } > "$RUNNER_TEMP/body.md"
+          if [ -n "$PR_URL" ]; then
+            gh pr edit "$PR_URL" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          else
+            PR_URL=$(gh pr create --head "$BRANCH" --base "$GITHUB_REF_NAME" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md")
+          fi
+          echo "$PR_URL" >> "$GITHUB_STEP_SUMMARY"
 
   build:
     needs: check

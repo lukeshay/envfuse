@@ -87,7 +87,7 @@ fn breaking_note(body: str) -> Option<str> {
     .None
 }
 
-/// The PRs that Prepare release opens.
+/// The PRs that the Release workflow opens.
 const RELEASE_TITLE: str = "chore(release): "
 
 /// Newest first, merges and release PRs left out.
