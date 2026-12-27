@@ -111,15 +111,16 @@ Only a release publishes it, so the site always matches the latest version.
 
 ### Releasing
 
-1. Run the **Prepare release** workflow from the Actions tab. It works out the next version and opens a PR that updates `package.blood` and `CHANGELOG.md`. Run it again to add anything merged since.
-2. On the PR, choose **Approve workflows to run**, as GitHub doesn't start checks on its own for PRs that a workflow opens.
-3. Merge it. The **Release** workflow builds and tests every platform, then tags, publishes, and updates the Homebrew tap and the documentation site.
+The **Release** workflow runs on every push to `main`. It keeps a release PR open that updates `package.blood` and `CHANGELOG.md` with everything merged since the last release.
+
+1. On the release PR, choose **Approve workflows to run**, as GitHub doesn't start checks on its own for PRs that a workflow opens. Each update to the PR needs this again.
+2. Merge it. The workflow then builds and tests every platform, tags, publishes, and updates the Homebrew tap and the documentation site.
 
 Updating the tap needs a `HOMEBREW_TAP_KEY` secret: the private half of a deploy key with write access to [`lukeshay/homebrew-tap`](https://github.com/lukeshay/homebrew-tap).
 
 The action is listed on the [GitHub Marketplace](https://github.com/marketplace?type=actions). GitHub only allows the first listing by hand: edit the latest release, tick **Publish this Action to the GitHub Marketplace** and save. Later releases should be added on their own. If one is missing, do the same for it.
 
-If any build fails, nothing is published. Run **Release** by hand to try again. It runs on every push to `main`, but does nothing unless the version in `package.blood` is in the changelog and not yet released.
+If any build fails, nothing is published. Run **Release** by hand to try again.
 
 The version comes from the [conventional commits](https://www.conventionalcommits.org) since the last release, which are the PR titles:
 
@@ -129,7 +130,7 @@ The version comes from the [conventional commits](https://www.conventionalcommit
 | `feat:` | minor | minor |
 | Anything else | patch | patch |
 
-To choose the version yourself, such as `1.0.0`, enter it when you start **Prepare release**.
+To choose the version yourself, such as `1.0.0`, enter it when you run **Release** by hand. Later merges keep it, unless the commits call for a higher one.
 
 ## License
 
