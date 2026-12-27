@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.0 (2026-12-27)
+
+### Features
+
+- add AWS Secrets Manager (#11) ([2e0536a](https://github.com/lukeshay/envfuse/commit/2e0536ae58c889f3a8603d054ddef7de3ca0f0c6))
+- prepare the action for the GitHub Marketplace (#10) ([0d900f1](https://github.com/lukeshay/envfuse/commit/0d900f16cc439100ba183f71166c89bde091faf8))
+
+### Documentation
+
+- add documentation site (#9) ([ea69e5e](https://github.com/lukeshay/envfuse/commit/ea69e5e32562c6461832443b54263213160a8069))
+
+### Other changes
+
+- only publish docs on a release (#12) ([cb33d98](https://github.com/lukeshay/envfuse/commit/cb33d98287a124e38006dc4ca5f7ed1287daa632))
+- upgrade Blood to 0.0.23 (#8) ([eaed16e](https://github.com/lukeshay/envfuse/commit/eaed16e0f881d09ef0e1514055ac301856064565))
+
+[All changes](https://github.com/lukeshay/envfuse/compare/v0.2.0...v0.3.0)
+
 ## 0.2.0 (2026-12-26)
 
 ### Features
