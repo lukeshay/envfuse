@@ -4,10 +4,8 @@ name: Docs
 on:
   pull_request:
     paths: [docs/**, docfuse.toml, .github/workflows/docs.yml]
-  # Called by Release, so the site matches the latest release.
+  # Only Release calls this, so the site always matches the latest release.
   workflow_call:
-  # To publish changes without a release.
-  workflow_dispatch:
 
 permissions:
   contents: read
