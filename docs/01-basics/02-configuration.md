@@ -43,7 +43,9 @@ Each value is either where to find it, or an object:
 
 A variable that's already set in your environment, and not empty, is left as it is and never fetched.
 
-SSM is the only source so far:
+## Sources
+
+### SSM Parameter Store
 
 | `from` | Parameter |
 |---|---|
@@ -52,13 +54,28 @@ SSM is the only source so far:
 | `ssm:///app/API_KEY:3` | Version 3. Labels work too |
 | `ssm://arn:aws:ssm:us-east-1:123456789012:parameter/app/API_KEY` | One shared from another account |
 
+### Secrets Manager
+
+| `from` | Value |
+|---|---|
+| `secretsmanager://app/api-key` | The whole secret called `app/api-key` |
+| `secretsmanager://app/db#password` | The `password` key of a secret that holds a JSON object |
+| `secretsmanager://arn:aws:secretsmanager:us-east-1:123456789012:secret:app/db-a1b2c3#password` | One from another account |
+
+A secret is fetched once, however many of its keys you use. A key that's missing or `null` counts as not found, so `default` and `optional` work. Keys that hold a list or an object give you its JSON.
+
+You always get the current version. Binary secrets aren't supported.
+
 ## Defaults
 
-`defaults.ssm.region` sets the AWS region. `AWS_REGION` overrides it. See [Region](../guides/aws.html#region).
+`defaults.ssm.region` and `defaults.secretsmanager.region` set the AWS region for each source. `AWS_REGION` overrides both. See [Region](../guides/aws.html#region).
 
 ```json
 {
-  "defaults": { "ssm": { "region": "us-east-1" } }
+  "defaults": {
+    "ssm": { "region": "us-east-1" },
+    "secretsmanager": { "region": "us-east-1" }
+  }
 }
 ```
 

@@ -5,7 +5,7 @@ namespace envfuse
 pub bundle Host = { http.Client, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Tty }
 
 @derive(Copy, Eq)
-pub enum Service { Ssm, Sts, Sso, Oidc, Signin }
+pub enum Service { Ssm, Secrets, Sts, Sso, Oidc, Signin }
 
 pub fn Service.default_url(s: Service, area: str) -> str {
     let suffix = if area.starts_with("cn-") { "amazonaws.com.cn" }
@@ -17,6 +17,7 @@ pub fn Service.default_url(s: Service, area: str) -> str {
         else { "amazonaws.com" }
     match s {
         .Ssm => "https://ssm.$area.$suffix",
+        .Secrets => "https://secretsmanager.$area.$suffix",
         .Sts => "https://sts.$area.$suffix",
         .Sso => "https://portal.sso.$area.$suffix",
         .Oidc => "https://oidc.$area.$suffix",
@@ -46,7 +47,7 @@ pub fn check_region(area: str) fails { Error } {
 /// `AWS_ENDPOINT_URL_<SERVICE>`, then `AWS_ENDPOINT_URL`, then the real endpoint.
 pub fn endpoint(s: Service, area: str) -> str needs { std.sys.Env } fails { Error } {
     check_region(area)?
-    let id = match s { .Ssm => "SSM", .Sts => "STS", .Sso => "SSO", .Oidc => "SSO_OIDC", .Signin => "SIGNIN" }
+    let id = match s { .Ssm => "SSM", .Secrets => "SECRETS_MANAGER", .Sts => "STS", .Sso => "SSO", .Oidc => "SSO_OIDC", .Signin => "SIGNIN" }
     let set = std.sys.Env.var_non_empty("AWS_ENDPOINT_URL_$id") ?? (std.sys.Env.var_non_empty("AWS_ENDPOINT_URL") ?? "")
     if set.is_empty() { return s.default_url(area) }
     let url = if set.ends_with("/") { set[0..set.len() - 1].clone() } else { set.clone() }

@@ -1,8 +1,14 @@
 /// `envfuse set`: stores a value where an env entry's `from` points.
 namespace envfuse
 
-/// SSM's largest value, in its advanced tier.
-priv const MAX_VALUE: u64 = 8192
+/// The largest value: for SSM, in its advanced tier.
+priv fn Source.max_value(s: Source) -> u64 {
+    match s { .Ssm => 8192, .Secrets => 65536 }
+}
+
+priv fn too_long(s: Source) -> str {
+    match s { .Ssm => "the value is over SSM's 8 KB limit", .Secrets => "the value is over Secrets Manager's 64 KB limit" }
+}
 
 /// Gives the exit code.
 pub fn set_env(path: str, a: Args) -> u8 needs { Host } fails { Error } {
@@ -10,43 +16,73 @@ pub fn set_env(path: str, a: Args) -> u8 needs { Host } fails { Error } {
     let conf = read_config(path, a.vars)?
     let ref = target(conf.0.env, name, conf.1)?
     let aws = load_aws(a.profile)?
-    let area = pick_region(aws, conf.0.ssm_region)?
+    let area = pick_region(aws, ref.source.scheme(), conf.0.regions.of(ref.source))?
     check_region(area)?
-    let value: str = if a.words.len() == 2 { a.words[1].clone() } else { read_value(name)? }
+    let value: str = if a.words.len() == 2 { a.words[1].clone() } else { read_value(name, ref.source)? }
     if value.is_empty() { fail err("the value is empty") }
-    if value.len() > MAX_VALUE { fail err("the value is over SSM's 8 KB limit") }
+    if value.len() > ref.source.max_value() { fail err(too_long(ref.source)) }
     let c = find_creds(aws)?
-    let old = ssm_describe(c, area, ref.name)?
-    let now = if old is .Some(k) { "replaces version ${k.version}" } else { "new" }
-    if !a.yes && !confirm("Set $name?\n  ssm://${ref.name}\n  $area, $now\n[y/N] ")? {
-        std.sys.Stdio.eprintln("Nothing was set.")
-        return 1
+    let version: Option<str> = match ref.source {
+        .Ssm => set_param(c, area, name, ref, value, a.yes)?,
+        .Secrets => set_secret(c, area, name, ref, value, a.yes)?,
     }
-    let version = ssm_put(c, area, ref.name, value, old)?
-    std.sys.Stdio.write_out("Set $name (version $version)\n") ?? ()
-    0
+    if version is .Some(v) {
+        std.sys.Stdio.write_out("Set $name (version $v)\n") ?? ()
+        return 0
+    }
+    std.sys.Stdio.eprintln("Nothing was set.")
+    1
 }
 
-/// The parameter behind `name`. `include` and `optional` don't matter here.
+/// Gives the new version, or `.None` if the user says no.
+priv fn set_param(c: Creds, area: str, name: str, ref: Ref, value: str, yes: bool) -> Option<str> needs { Host } fails { Error } {
+    let old = ssm_describe(c, area, ref.name)?
+    let now = if old is .Some(k) { "replaces version ${k.version}" } else { "new" }
+    if !yes && !confirm(question(name, ref, area, now))? { return .None }
+    let version = ssm_put(c, area, ref.name, value, old)?
+    .Some("$version")
+}
+
+/// Gives the new version, or `.None` if the user says no. With a key, the secret's other keys stay.
+priv fn set_secret(c: Creds, area: str, name: str, ref: Ref, value: str, yes: bool) -> Option<str> needs { Host } fails { Error } {
+    let exists = secret_exists(c, area, ref.name)?
+    let text = value.clone()
+    let now = if exists { "replaces the current value" } else { "new" }
+    if ref.key is .Some(key) {
+        let old: Option<str> = if exists { secret_get(c, area, ref.name)? } else { .None }
+        let whole = old ?? "{}"
+        if exists && secret_field(ref.name, whole, key)?.is_none() { now = "adds a key to the secret" }
+        text = with_secret_field(ref.name, whole, key, value)?
+        if text.len() > Source.Secrets.max_value() { fail err("the secret would be over Secrets Manager's 64 KB limit") }
+    }
+    if !yes && !confirm(question(name, ref, area, now))? { return .None }
+    .Some(secret_put(c, area, ref.name, text, value, exists)?)
+}
+
+priv fn question(name: str, ref: Ref, area: str, now: str) -> str {
+    "Set $name?\n  ${ref.uri()}\n  $area, $now\n[y/N] "
+}
+
+/// Where `name`'s value is kept. `include` and `optional` don't matter here.
 pub fn target(entries: Vec<EnvEntry>, name: str, vars: Map<str, Var>) -> Ref fails { Error } {
     for e in entries {
         if e.name != name { continue }
         let from = e.from.clone() ?? fail err("env.$name has no from, so there's nowhere to set it")
         let r = try { parse_ref(render(from, vars)?)? } catch { Error { msg } => fail err("env.$name: $msg") }
-        if r.name.starts_with("arn:") { fail err("env.$name uses an ARN, which SSM can't set") }
-        if r.name.contains(":") { fail err("env.$name is pinned to a version or label (ssm://${r.name}), so it can't be set") }
+        if r.name.starts_with("arn:") { fail err("env.$name uses an ARN, so it can't be set") }
+        if r.source == .Ssm && r.name.contains(":") { fail err("env.$name is pinned to a version or label (ssm://${r.name}), so it can't be set") }
         return r
     }
     fail err("$name is not in env")
 }
 
 /// From stdin when it's piped, without the line break that `echo` adds. Otherwise asks, without echo.
-priv fn read_value(name: str) -> str needs { std.sys.Stdio, std.sys.Tty } fails { Error } {
+priv fn read_value(name: str, source: Source) -> str needs { std.sys.Stdio, std.sys.Tty } fails { Error } {
     let piped = !std.sys.Stdio.is_tty(0)
     let bytes = try {
-        if piped { std.sys.Stdio.read_all_bytes(MAX_VALUE + 2)? } else { std.sys.Tty.prompt_no_echo("Value for $name: ", MAX_VALUE)? }
+        if piped { std.sys.Stdio.read_all_bytes(source.max_value() + 2)? } else { std.sys.Tty.prompt_no_echo("Value for $name: ", source.max_value())? }
     } catch {
-        std.sys.IoError { kind, .. } if kind is .Invalid => fail err("the value is over SSM's 8 KB limit"),
+        std.sys.IoError { kind, .. } if kind is .Invalid => fail err(too_long(source)),
         std.sys.IoError { .. } => fail err("no value was given"),
     }
     let text = bytes.into_str() ?? fail err("the value is not UTF-8")

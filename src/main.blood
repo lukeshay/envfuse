@@ -109,7 +109,7 @@ pub fn read_config(path: str, given: Map<str, str>) -> (Config, Map<str, Var>) n
 priv fn load(path: str, a: Args) -> Vec<(str, str)> needs { Host } fails { Error } {
     let conf = read_config(path, a.vars)?
     let wants = plan(conf.0.env, conf.1)?
-    settle(wants, fetch(wants, a.profile, conf.0.ssm_region)?)?
+    settle(wants, fetch(wants, a.profile, conf.0.regions)?)?
 }
 
 priv fn run() -> u8 needs { Host, std.sys.ProcSys, std.sys.Signals } fails { Error } {

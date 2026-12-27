@@ -6,7 +6,7 @@ description: Store a secret with envfuse set.
 
 # Setting Values
 
-`envfuse set` stores a value in the parameter that a variable's `from` points to:
+`envfuse set` stores a value in the parameter or secret that a variable's `from` points to:
 
 ```console
 $ envfuse --var env=dev set DATABASE_URL
@@ -20,7 +20,11 @@ Set DATABASE_URL (version 4)
 
 If you leave the value out, envfuse reads it from stdin when something is piped in, and otherwise asks for it without showing it. Prefer those to `set NAME value`, which leaves the secret in your shell history. For a value with several lines, use stdin: `envfuse set TLS_KEY < key.pem`. One line break at the end is dropped.
 
-A new parameter is created as a `SecureString`. An existing one keeps its type, KMS key and tier. To use `set` where there's no terminal, add `--yes`.
+In SSM, a new parameter is created as a `SecureString`. An existing one keeps its type, KMS key and tier.
+
+In Secrets Manager, an existing secret gets a new version and keeps its KMS key. If `from` names a key, such as `secretsmanager://app/db#password`, only that key changes. Don't set two keys of the same secret at the same time, or one change can be lost.
+
+To use `set` where there's no terminal, add `--yes`.
 
 You can't set a variable that has no `from`, is pinned to a version or label, or uses an ARN.
 

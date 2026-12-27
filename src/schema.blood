@@ -34,6 +34,18 @@ pub const SCHEMA: str = """
               "pattern": "^[a-z0-9-]+$$"
             }
           }
+        },
+        "secretsmanager": {
+          "description": "AWS Secrets Manager.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "region": {
+              "description": "AWS region. AWS_REGION overrides it.",
+              "type": "string",
+              "pattern": "^[a-z0-9-]+$$"
+            }
+          }
         }
       }
     },
@@ -49,9 +61,9 @@ pub const SCHEMA: str = """
   "definitions": {
     "scalar": { "type": ["string", "number", "boolean"] },
     "uri": {
-      "description": "Where the value comes from, such as ssm:///app/{env}/API_KEY.",
+      "description": "Where the value comes from, such as ssm:///app/{env}/API_KEY or secretsmanager://app/{env}#API_KEY.",
       "type": "string",
-      "pattern": "^(ssm://.|[{])"
+      "pattern": "^(ssm://.|secretsmanager://[^#]+(#.+)?$$|[{])"
     },
     "condition": {
       "description": "An expression that gives a boolean, such as {env == 'prod' && !ci}.",

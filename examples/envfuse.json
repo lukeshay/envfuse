@@ -19,13 +19,17 @@
     }
   },
   "defaults": {
-    "ssm": { "region": "us-east-1" }
+    "ssm": { "region": "us-east-1" },
+    "secretsmanager": { "region": "us-east-1" }
   },
   "env": {
     "DATABASE_URL": "ssm:///app/{env}/DATABASE_URL",
     "SHARED_API_KEY": "ssm://shared-api-key",
     "PINNED_KEY": "ssm:///app/{env}/SIGNING_KEY:3",
     "PARTNER_TOKEN": "ssm://arn:aws:ssm:us-east-1:123456789012:parameter/partner/{env}/TOKEN",
+    "STRIPE_KEY": "secretsmanager://app/{env}/token",
+    "DB_USER": "secretsmanager://app/{env}/db#username",
+    "DB_PASSWORD": "secretsmanager://app/{env}/db#password",
 
     "SENTRY_DSN": { "from": "ssm:///app/{env}/SENTRY_DSN", "optional": true },
     "GITHUB_TOKEN": { "from": "ssm:///app/{env}/GITHUB_TOKEN", "optional": "{!ci}" },
