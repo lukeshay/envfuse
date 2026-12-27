@@ -107,7 +107,7 @@ To add a source, give it a scheme in `parse_ref` and a case in `fetch`, both in 
 
 The documentation is in `docs/`. To preview it, install [docfuse](https://github.com/lukeshay/docfuse) and run `docfuse dev`.
 
-Each release publishes it. To publish changes sooner, run the **Docs** workflow from the Actions tab.
+Only a release publishes it, so the site always matches the latest version.
 
 ### Releasing
 
