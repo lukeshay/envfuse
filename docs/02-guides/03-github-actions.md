@@ -23,3 +23,12 @@ steps:
 ```
 
 The action installs the version you pin it to. Set its `version` input to install another one, or `latest`.
+
+## Secrets in logs
+
+In a workflow, envfuse asks GitHub to hide your secrets, so that they show as `***` in the job's logs. This covers everything from Secrets Manager, and `SecureString` parameters from SSM. Other parameters, defaults and variables that were already set aren't hidden.
+
+GitHub only hides exact matches. If your command prints a secret in another form, such as Base64 or one field of a JSON secret, it still shows. In a value with several lines, those shorter than 4 characters aren't hidden either.
+
+> [!WARNING]
+> envfuse does this by printing the secrets to stderr, where GitHub picks them up. If a step sends envfuse's stderr somewhere else, such as with `2>&1` into a file, the secrets go there and aren't hidden. Set `ENVFUSE_NO_MASK=1` for that step.

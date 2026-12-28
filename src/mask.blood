@@ -1,0 +1,25 @@
+/// Hides secrets in GitHub Actions logs, with the workflow command `::add-mask::`.
+namespace envfuse
+
+/// Short lines in a value with several, such as the braces around JSON, would hide too much else.
+priv const MIN_LINE: u64 = 4
+
+pub fn in_workflow() -> bool needs { std.sys.Env } {
+    std.sys.Env.var_non_empty("GITHUB_ACTIONS") == .Some("true") && std.sys.Env.var_non_empty("ENVFUSE_NO_MASK").is_none()
+}
+
+/// What to print to stderr, which GitHub reads too. On stdout it could end up in a file. GitHub
+/// matches one line at a time, so each line of a value is masked on its own.
+pub fn mask_lines(secrets: Vec<str>) -> str {
+    let out = ""
+    for s in secrets {
+        let whole = s.trim()
+        let several = whole.contains("\n")
+        for raw in whole.split("\n") {
+            let line = raw.trim()
+            if line.is_empty() || (several && line.len() < MIN_LINE) { continue }
+            out.push("::add-mask::${line.replace("%", "%25").replace("\r", "%0D")}\n")
+        }
+    }
+    out
+}

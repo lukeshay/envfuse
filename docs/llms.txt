@@ -11,6 +11,7 @@
 - `envfuse check` shows where each variable comes from, without its value, and exits with 1 if one is missing.
 - `envfuse export --format dotenv|docker|json|shell` prints the variables and their values, for tools that envfuse can't start. The output has secrets in it.
 - `envfuse init` creates an `envfuse.json` to start from. `envfuse init .env` fills it with the names in a `.env` file, but not the values.
+- In GitHub Actions, envfuse masks the secrets it loads by printing `::add-mask::` commands to stderr. Set `ENVFUSE_NO_MASK=1` for a step that captures stderr.
 - envfuse uses Blood's TLS and cryptography, which are pre-alpha and haven't been audited.
 
 The links below go to the Markdown of each page. Its HTML is at the same address with `.html` in place of `.md`.

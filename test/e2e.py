@@ -25,6 +25,7 @@ BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "envfuse").removesuf
 KEY = ec.generate_private_key(ec.SECP256R1())
 PARAMS = {f"/app/dev/P{i}": f"value-{i}" for i in range(25)}
 PARAMS |= {"/app/dev/DATABASE_URL": "db", "shared-api-key": "shared", "/app/dev/SIGNING_KEY": "sign", "/app/dev/DEBUG_TOKEN": "dbg"}
+PARAMS["/app/dev/PLAIN"] = "plain-value"
 PARAMS["/app/dev/TRICKY"] = "line1\nline2\t\"q\" $HOME é = {x}"
 # What DescribeParameters knows of the parameters that `set` updates.
 KEPT = {
@@ -153,7 +154,7 @@ class Fake(BaseHTTPRequestHandler):
                     known.add(n)
                 elif n.split(":")[0] in PARAMS:
                     base, _, sel = n.partition(":")
-                    p = {"Name": base, "Value": PARAMS[base]}
+                    p = {"Name": base, "Value": PARAMS[base], "Type": KEPT.get(base, {}).get("Type", "SecureString")}
                     if sel:
                         p["Selector"] = ":" + sel
                     found.append(p)
@@ -529,6 +530,7 @@ def cli():
     checking(go)
     exporting(go)
     starting()
+    masking(go)
     secrets(go)
     schema(go)
     h = Home(files={"sub/deep/x": ""})
@@ -603,6 +605,22 @@ def starting():
         h = fresh({"empty": "# nothing\n"})
         r = run(h, args)
         check(f"init refuses {name}", r.returncode == 1 and why in r.stderr and not os.path.exists(os.path.join(h.dir, "envfuse.json")), r)
+
+
+def masking(go):
+    conf = {"env": {"P1": "ssm:///app/dev/P1", "PLAIN": "ssm:///app/dev/PLAIN", "TOKEN": "secretsmanager://app/dev/token", "KEY": "secretsmanager://app/dev/tls-key",
+                    "LEVEL": {"default": "info"}, "NONE": {"from": "ssm:///nope", "optional": True}}}
+    masks = ["::add-mask::value-1", "::add-mask::plain-token", "::add-mask::line1", "::add-mask::line2"]
+    here = {"GITHUB_ACTIONS": "true"}
+    r = go(conf, ["--", "printenv", "PLAIN"], env=here)
+    check("only secrets are masked, and not on stdout", r.stdout == "plain-value\n" and r.stderr.splitlines() == masks, r)
+    r = go(conf, ["export", "--format", "json"], env=here)
+    check("export masks too", json.loads(r.stdout or "{}").get("P1") == "value-1" and r.stderr.splitlines() == masks, r)
+    r = go(conf, ["check"], env=here)
+    check("check still shows no values", r.returncode == 0 and "value-1" not in r.stdout + r.stderr, r)
+    for name, env in [("outside GitHub Actions", {}), ("with ENVFUSE_NO_MASK", {**here, "ENVFUSE_NO_MASK": "1"})]:
+        r = go(conf, ["--", "true"], env=env)
+        check(f"nothing is masked {name}", r.returncode == 0 and r.stderr == "", r)
 
 
 def secrets(go):

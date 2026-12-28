@@ -151,6 +151,19 @@ test "init takes at most one file" {
     assert (try parse_args(["init", "a", "b"])).is_err()
 }
 
+test "secrets are masked line by line" {
+    assert mask_lines(["a b", "100%", " x \n"]) == "::add-mask::a b\n::add-mask::100%25\n::add-mask::x\n"
+    assert mask_lines(["{\r\n  \"key\": 1\r\n}\n", "a\rb"]) == "::add-mask::\"key\": 1\n::add-mask::a%0Db\n"
+    assert mask_lines(["", " \n"]) == "" && mask_lines([]) == ""
+}
+
+test "plain parameters are told apart" {
+    let out: Map<str, str> = Map.new()
+    let plain: Vec<str> = []
+    read_parameters("{\"Parameters\":[{\"Name\":\"a\",\"Value\":\"1\",\"Type\":\"String\"},{\"Name\":\"b\",\"Value\":\"2\",\"Type\":\"SecureString\"},{\"Name\":\"c\",\"Value\":\"3\",\"Type\":\"StringList\"},{\"Name\":\"d\",\"Value\":\"4\"}]}", ["a", "b", "c", "d"], mut out, mut plain)?
+    assert plain == ["a", "c"] && out.len() == 4
+}
+
 test "only the last line break is dropped" {
     assert without_line_break("a\n") == "a"
     assert without_line_break("a\r\n") == "a"
