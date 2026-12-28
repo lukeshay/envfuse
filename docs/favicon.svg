@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <!-- A padlock, like the action's icon on the GitHub Marketplace. -->
-  <path fill="none" stroke="#1f9d55" stroke-width="3.5" d="M9.500 15v-5a6.500 6.500 0 0 1 13 0v5" />
-  <rect x="5" y="14" width="22" height="16" rx="3" fill="#1f9d55" />
-  <path stroke="#fff" stroke-width="3" stroke-linecap="round" d="M16 20v4" />
+  <!-- docfuse's flame, with a keyhole in it. -->
+  <path fill="#1f9d55" d="M17 1c1 6 10 9 10 18a11 11 0 0 1-22 0c0-5 3-7.5 4.5-11 1.5 1.5 2.3 3 2.5 4.5C15 10 17 6 17 1z" />
+  <circle cx="16" cy="18" r="3" fill="#fff" />
+  <path stroke="#fff" stroke-width="3" stroke-linecap="round" d="M16 19v6" />
 </svg>
