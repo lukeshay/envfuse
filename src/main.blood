@@ -4,12 +4,14 @@ namespace envfuse
 const USAGE: str = """
 Usage: envfuse [options] -- <command> [args...]
        envfuse [options] set <NAME> [value]
+       envfuse init [file]
        envfuse schema | update | version | help
 
 Loads the variables in envfuse.json, then runs the command with them.
 
 Commands:
   set <NAME> [value]     Store a value where NAME's "from" points; reads stdin or asks if it's left out
+  init [file]            Create envfuse.json, with the names in a .env file if you give one
   schema                 Print the JSON Schema for envfuse.json
   update                 Install the latest release over this one
   version                Print the version
@@ -32,8 +34,9 @@ pub struct Args {
     pub schema: bool = false
     pub update: bool = false
     pub set: bool = false
+    pub init: bool = false
     pub yes: bool = false
-    /// What follows `set`.
+    /// What follows `set` or `init`.
     pub words: Vec<str> = []
 }
 
@@ -45,8 +48,9 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
         i += 1
         if word == "--" { break }
         if word == "-y" || word == "--yes" { out.yes = true; continue }
-        if out.set && !word.starts_with("-") { out.words.push(word); continue }
+        if (out.set || out.init) && !word.starts_with("-") { out.words.push(word); continue }
         if word == "set" { out.set = true; continue }
+        if word == "init" { out.init = true; continue }
         if word == "schema" { out.schema = true; continue }
         if word == "update" { out.update = true; continue }
         if word == "help" || word == "-h" || word == "--help" { out.help = true; continue }
@@ -81,11 +85,12 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
         i += 1
     }
     if out.set && (out.words.is_empty() || out.words.len() > 2) { fail err("set needs a name and at most one value: envfuse set <NAME> [value]") }
+    if out.init && out.words.len() > 1 { fail err("init takes at most one file: envfuse init [file]") }
     if out.yes && !out.set { fail err("--yes only works with set") }
     out
 }
 
-priv const CONFIG_NAME: str = "envfuse.json"
+pub const CONFIG_NAME: str = "envfuse.json"
 
 priv fn find_config() -> str needs { std.sys.Fs } fails { Error } {
     let dir = std.sys.Fs.resolve(".") ?? fail err("cannot read the current folder")
@@ -116,10 +121,11 @@ priv fn run() -> u8 needs { Host, std.sys.ProcSys, std.sys.Signals } fails { Err
     let a = parse_args(std.os.args())?
     if !a.update { suggest_update() }
     if a.help { std.sys.Stdio.write_out("$USAGE\n") ?? (); return 0 }
-    if a.version || a.schema || a.update { if a.set || !a.command.is_empty() { fail err("only one command at a time") } }
+    if a.version || a.schema || a.update || a.init { if a.set || !a.command.is_empty() { fail err("only one command at a time") } }
     if a.version { std.sys.Stdio.write_out("envfuse $VERSION\n") ?? (); return 0 }
     if a.schema { std.sys.Stdio.write_out("$SCHEMA\n") ?? (); return 0 }
     if a.update { update()?; return 0 }
+    if a.init { init(a)?; return 0 }
     if !a.set && a.command.is_empty() { fail err("no command given; see envfuse --help") }
     let path = a.config.clone() ?? find_config()?
     let added: Vec<(str, str)> = []

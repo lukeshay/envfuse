@@ -1,0 +1,89 @@
+/// `envfuse init`: writes a first `envfuse.json`.
+namespace envfuse
+
+/// Never replaces a file.
+pub fn init(a: Args) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let path = a.config ?? CONFIG_NAME
+    let names: Vec<str> = []
+    if a.words.len() == 1 {
+        let file: str = a.words[0].clone()
+        names = dotenv_names(std.sys.Fs.read_text(file) ?? fail err("cannot read $file"))
+        if names.is_empty() { fail err("$file has no variables") }
+    }
+    let here = std.sys.Fs.resolve(".") ?? fail err("cannot read the current folder")
+    let folder = (try std.path.file_name_in(std.path.host_flavor(), here)).ok() ?? ""
+    let text = starter(app_name(folder), names)
+    let fd = try { std.sys.Fs.open(path, .CreateNew)? } catch {
+        std.sys.IoError { kind, .. } if kind is .Exists => fail err("$path already exists"),
+        std.sys.IoError { .. } => fail err("cannot create $path"),
+    }
+    let wrote = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
+    std.sys.Fs.close_quiet(move fd)
+    if wrote.is_err() { fail err("cannot write $path") }
+    std.sys.Stdio.write_out("Created $path. Change where each value comes from, then store the secrets with `envfuse set <NAME>`.\n") ?? ()
+}
+
+/// `folder` as part of a parameter's name, which can only have some characters.
+pub fn app_name(folder: str) -> str {
+    let out = ""
+    for i in 0..folder.len() {
+        let c = folder.byte(i)
+        if is_name_byte(c) { out.push(folder[i..i + 1]) } else if !out.is_empty() && !out.ends_with("-") { out.push("-") }
+    }
+    while out.ends_with("-") { out = out[0..out.len() - 1].clone() }
+    // AWS keeps names that start with these for itself.
+    let low = std.text.ascii_lower_str(out)
+    if out.is_empty() || low.starts_with("aws") || low.starts_with("ssm") { "app" } else { out }
+}
+
+/// The config, with an example if there are no `names`. Nothing here needs escaping in JSON.
+pub fn starter(app: str, names: Vec<str>) -> str {
+    let entries: Vec<str> = []
+    for name in names { entries.push("    \"$name\": \"ssm:///$app/{env}/$name\"") }
+    if names.is_empty() {
+        entries.push("    \"DATABASE_URL\": \"ssm:///$app/{env}/DATABASE_URL\"")
+        entries.push("    \"LOG_LEVEL\": { \"default\": \"info\" }")
+    }
+    let env = std.text.join(entries, ",\n")
+    """
+{
+  "$$schema": "https://github.com/lukeshay/envfuse/releases/latest/download/envfuse.schema.json",
+  "vars": {
+    "env": { "from": [{ "env": "ENVIRONMENT" }, { "value": "dev" }] }
+  },
+  "env": {
+$env
+  }
+}
+
+"""
+}
+
+/// The names a `.env` file sets, each once. Its values are never used, as they may be secrets.
+pub fn dotenv_names(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    // The quote that a value with several lines is still waiting for.
+    let open = ""
+    for raw in text.lines() {
+        if !open.is_empty() {
+            if closes(raw, 0, open) { open = "" }
+            continue
+        }
+        let line = raw.trim()
+        if line.starts_with("export ") { line = line[7..].trim() }
+        let at = (try line.find("=")).ok() ?? continue
+        let name = line[0..at].trim()
+        if !is_var_name(name) { continue }
+        if !out.contains(name) { out.push(name.clone()) }
+        let value = line[at + 1..].trim()
+        for quote in ["'", "\"", "`"] { if value.starts_with(quote) && !closes(value, 1, quote) { open = quote.clone() } }
+    }
+    out
+}
+
+priv fn closes(text: str, from: u64, quote: str) -> bool {
+    for i in from..text.len() {
+        if text.byte(i) == quote.byte(0) && (i == 0 || text.byte(i - 1) != '\\') { return true }
+    }
+    false
+}

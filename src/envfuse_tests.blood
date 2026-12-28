@@ -91,6 +91,30 @@ test "set takes a name and maybe a value" {
     assert (try parse_args(["-y", "--", "set"])).is_err()
 }
 
+test "names are read from a .env file" {
+    let text = "# A=1\n\nB=2\r\n export C = 'x' # y\nB=3\nnot a line\nPEM=\"-----BEGIN\nD=no\nE=\\\"no\n-----END\"\nF='it\nG=no'\nH=\"a\\\"b\"\nI=\n1J=no\nK L=no\nM=it's\n"
+    assert dotenv_names(text) == ["B", "C", "PEM", "F", "H", "I", "M"]
+    assert dotenv_names("").is_empty()
+}
+
+test "a folder's name fits in a parameter's" {
+    for want in [("my-app", "my-app"), ("My App (2)", "My-App-2"), ("é", "app"), ("", "app"), ("aws-thing", "app"), ("SSM", "app"), ("a\"b", "a-b")] {
+        assert app_name(want.0) == want.1
+    }
+}
+
+test "the starter config is valid" {
+    assert Config.parse(starter("app", []))?.env.len() == 2
+    assert Config.parse(starter("app", ["A", "B.c-d"]))?.env.len() == 2
+    assert Config.parse(starter("x", ["A"]))?.env[0].from == .Some("ssm:///x/{env}/A")
+}
+
+test "init takes at most one file" {
+    assert parse_args(["init"])?.words.is_empty()
+    assert parse_args(["init", ".env", "-c", "x.json"])?.words == [".env"]
+    assert (try parse_args(["init", "a", "b"])).is_err()
+}
+
 test "only the last line break is dropped" {
     assert without_line_break("a\n") == "a"
     assert without_line_break("a\r\n") == "a"

@@ -43,7 +43,7 @@ There are builds for Linux (x64, arm64), macOS on Apple silicon, and Windows (x6
 
 ## Quick start
 
-1. Create `envfuse.json` in your project:
+1. Create `envfuse.json` in your project. `envfuse init` makes one to start from, and `envfuse init .env` fills it with the names in your `.env` file:
 
    ```json
    {
