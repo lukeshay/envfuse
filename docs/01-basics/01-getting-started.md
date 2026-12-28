@@ -8,7 +8,8 @@ description: Install envfuse and run your first command with it.
 
 ## Install envfuse
 
-On Linux or macOS:
+<Tabs>
+<TabItem label="Linux and macOS">
 
 ```sh
 curl -fsSL https://github.com/lukeshay/envfuse/releases/latest/download/install.sh | sh
@@ -20,13 +21,19 @@ This installs to `~/.local/bin`. To choose the version or folder:
 curl -fsSL https://github.com/lukeshay/envfuse/releases/latest/download/install.sh | sh -s -- --version 0.2.0 --dir /usr/local/bin
 ```
 
-With Homebrew, on Linux or an Apple silicon Mac:
+</TabItem>
+<TabItem label="Homebrew">
+
+On Linux or an Apple silicon Mac:
 
 ```sh
 brew install lukeshay/tap/envfuse
 ```
 
-On Windows, in PowerShell:
+</TabItem>
+<TabItem label="Windows">
+
+In PowerShell:
 
 ```powershell
 irm https://github.com/lukeshay/envfuse/releases/latest/download/install.ps1 | iex
@@ -34,13 +41,16 @@ irm https://github.com/lukeshay/envfuse/releases/latest/download/install.ps1 | i
 
 This installs to `%LOCALAPPDATA%\Programs\envfuse` and adds it to your `PATH`. Set `$env:ENVFUSE_VERSION` or `$env:ENVFUSE_DIR` first to choose the version or folder.
 
+</TabItem>
+</Tabs>
+
 There are builds for Linux (x64, arm64), macOS on Apple silicon, and Windows (x64). Windows support is experimental.
 
 ## Run a command
 
 1. Create `envfuse.json` in your project:
 
-   ```json
+   ```json title="envfuse.json"
    {
      "$schema": "https://github.com/lukeshay/envfuse/releases/latest/download/envfuse.schema.json",
      "vars": {
@@ -62,11 +72,12 @@ There are builds for Linux (x64, arm64), macOS on Apple silicon, and Windows (x6
 
 `npm start` now sees `DATABASE_URL`, read from `/app/dev/DATABASE_URL`, and `LOG_LEVEL`.
 
-You need AWS credentials that can read the parameter. See [AWS](../guides/aws.html).
+> [!IMPORTANT]
+> You need AWS credentials that can read the parameter. See [AWS](../02-guides/02-aws.md).
 
 ## Next steps
 
-- [Choose which variables to set](configuration.html)
-- [Use one config for every environment](vars.html)
-- [Store a secret](../guides/setting-values.html)
-- [Use envfuse in GitHub Actions](../guides/github-actions.html)
+- [Choose which variables to set](02-configuration.md)
+- [Use one config for every environment](03-vars.md)
+- [Store a secret](../02-guides/01-setting-values.md)
+- [Use envfuse in GitHub Actions](../02-guides/03-github-actions.md)

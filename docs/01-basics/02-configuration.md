@@ -11,7 +11,7 @@ envfuse reads `envfuse.json` from the current folder, or the nearest parent that
 | Key | What it's for |
 |---|---|
 | `env` | The [variables to set](#variables). Required |
-| `vars` | [Values to reuse](vars.html) in `env`, such as the environment's name |
+| `vars` | [Values to reuse](03-vars.md) in `env`, such as the environment's name |
 | `defaults` | [Settings for the sources](#defaults) |
 | `$schema` | Gives you completion and checks in your editor |
 
@@ -21,7 +21,7 @@ envfuse reads `envfuse.json` from the current folder, or the nearest parent that
 
 Each value is either where to find it, or an object:
 
-```json
+```json title="envfuse.json"
 {
   "env": {
     "API_KEY": "ssm:///app/API_KEY",
@@ -39,7 +39,7 @@ Each value is either where to find it, or an object:
 | `optional` | `false` | If true, a value that isn't found is skipped instead of being an error |
 | `include` | `true` | If false, the variable is ignored: not fetched, set or checked |
 
-`optional` and `include` take `true`, `false` or a [condition](vars.html#expressions).
+`optional` and `include` take `true`, `false` or a [condition](03-vars.md#expressions).
 
 A variable that's already set in your environment, and not empty, is left as it is and never fetched.
 
@@ -68,9 +68,9 @@ You always get the current version. Binary secrets aren't supported.
 
 ## Defaults
 
-`defaults.ssm.region` and `defaults.secretsmanager.region` set the AWS region for each source. `AWS_REGION` overrides both. See [Region](../guides/aws.html#region).
+`defaults.ssm.region` and `defaults.secretsmanager.region` set the AWS region for each source. `AWS_REGION` overrides both. See [Region](../02-guides/02-aws.md#region).
 
-```json
+```json title="envfuse.json"
 {
   "defaults": {
     "ssm": { "region": "us-east-1" },
@@ -83,7 +83,7 @@ You always get the current version. Binary secrets aren't supported.
 
 Set `$schema` to this address:
 
-```json
+```json title="envfuse.json"
 {
   "$schema": "https://github.com/lukeshay/envfuse/releases/latest/download/envfuse.schema.json"
 }

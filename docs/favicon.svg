@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- A drop of blood with a keyhole in it, in docfuse's color. -->
+  <path fill="#d6246e" d="M16 1c3 6 10.500 12 10.500 19.500a10.500 10.500 0 0 1-21 0C5.500 13 13 7 16 1z" />
+  <circle cx="16" cy="18" r="3" fill="#fff" />
+  <path stroke="#fff" stroke-width="3" stroke-linecap="round" d="M16 19v6" />
+</svg>

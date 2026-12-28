@@ -17,7 +17,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: lukeshay/docfuse@v0.1.0
+          # Each page shows the date of its last commit.
+          fetch-depth: 0
+      - uses: lukeshay/docfuse@v0.3.0
       - run: docfuse build
       - if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5

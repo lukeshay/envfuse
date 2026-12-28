@@ -1,6 +1,12 @@
+#:schema https://github.com/lukeshay/docfuse/releases/latest/download/docfuse.schema.json
 name = 'envfuse'
 description = 'Run any command with its secrets loaded as environment variables'
 url = 'https://lukeshay.github.io/envfuse'
+logo = 'favicon.svg'
+edit_url = 'https://github.com/lukeshay/envfuse/edit/main/docs'
+
+[social]
+github = 'lukeshay/envfuse'
 
 [build]
 src = 'docs'

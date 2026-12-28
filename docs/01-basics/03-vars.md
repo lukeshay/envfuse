@@ -8,7 +8,7 @@ description: Use one config for every environment.
 
 Declare a var once, then use it in `env` as `{name}`:
 
-```json
+```json title="envfuse.json" "{env}"
 {
   "vars": {
     "env": {
@@ -44,7 +44,7 @@ An empty variable or file counts as having no value.
 
 Anything inside `{ }` is an expression, so you can compare vars as well as insert them. A condition is a single expression that gives a boolean:
 
-```json
+```json title="envfuse.json" "{env == 'prod' && !ci}" "{!ci}"
 {
   "vars": {
     "env": { "from": [{ "env": "ENVIRONMENT" }, { "value": "dev" }] },
