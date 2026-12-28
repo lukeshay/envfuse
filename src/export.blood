@@ -21,7 +21,7 @@ pub fn export_env(path: str, a: Args) needs { Host } fails { Error } {
     let values: Map<str, str> = Map.new()
     for v in already_set(conf.0.env, conf.1)? { values.insert(v.0.clone(), v.1.clone()) }
     let wants = plan(conf.0.env, conf.1)?
-    for v in settle(wants, fetch(wants, a.profile, conf.0.regions)?)? { values.insert(v.0.clone(), v.1.clone()) }
+    for v in settle(wants, fetch(wants, a.profile, conf.0.regions, in_workflow())?)? { values.insert(v.0.clone(), v.1.clone()) }
     let sorted: Vec<(str, str)> = []
     for e in conf.0.env { if values.get_cloned(e.name) is .Some(v) { sorted.push((e.name.clone(), v)) } }
     // Printed in one go, so that a failure prints nothing.

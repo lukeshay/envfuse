@@ -133,8 +133,9 @@ priv fn names_in(wants: Vec<Want>, source: Source) -> Vec<str> {
     out
 }
 
-/// Values by URI. AWS is only contacted when something needs it.
-pub fn fetch(wants: Vec<Want>, profile: Option<str>, regions: Regions) -> Map<str, str> needs { Host } fails { Error } {
+/// Values by URI. AWS is only contacted when something needs it. `mask` hides the secrets from a
+/// workflow's logs.
+pub fn fetch(wants: Vec<Want>, profile: Option<str>, regions: Regions, mask: bool) -> Map<str, str> needs { Host } fails { Error } {
     let out: Map<str, str> = Map.new()
     let params = names_in(wants, .Ssm)
     let secrets = names_in(wants, .Secrets)
@@ -145,7 +146,9 @@ pub fn fetch(wants: Vec<Want>, profile: Option<str>, regions: Regions) -> Map<st
     check_region(a.area)?
     let c = find_creds(a)?
     let found: Map<str, str> = Map.new()
-    if !params.is_empty() { found = ssm_get(c, a.area, params)? }
+    let plain: Vec<str> = []
+    let secret: Vec<str> = []
+    if !params.is_empty() { found = ssm_get(c, a.area, params, mut plain)? }
     let texts: Map<str, str> = Map.new()
     if !secrets.is_empty() {
         let area = pick_region(a, "secretsmanager", regions.secrets)?
@@ -161,7 +164,11 @@ pub fn fetch(wants: Vec<Want>, profile: Option<str>, regions: Regions) -> Map<st
             .Secrets => texts.get_cloned(r.name),
         }
         if r.key is .Some(k) { if value is .Some(text) { value = secret_field(r.name, text, k)? } }
-        if value is .Some(v) { out.insert(r.uri(), v) }
+        if value is .Some(v) {
+            if r.source == .Secrets || !plain.contains(r.name) { secret.push(v.clone()) }
+            out.insert(r.uri(), v)
+        }
     }
+    if mask { std.sys.Stdio.write_err_bytes(mask_lines(secret)) ?? () }
     out
 }

@@ -17,15 +17,16 @@ priv fn ssm_problem(c: Creds, action: str, r: Reply) -> str {
     "SSM $action failed (credentials from ${c.via}): ${aws_problem(r)}"
 }
 
-/// Decrypted values by requested name. Parameters that don't exist are left out.
-pub fn ssm_get(c: Creds, area: str, names: Vec<str>) -> Map<str, str> needs { http.Client, std.sys.Env, std.sys.Clock } fails { Error } {
+/// Decrypted values by requested name. Parameters that don't exist are left out. Adds the names of
+/// those that aren't stored as a secret to `plain`.
+pub fn ssm_get(c: Creds, area: str, names: Vec<str>, mut plain: Vec<str>) -> Map<str, str> needs { http.Client, std.sys.Env, std.sys.Clock } fails { Error } {
     let out: Map<str, str> = Map.new()
     let at: u64 = 0
     while at < names.len() {
         let batch = names.slice(at, std.num.min(at + SSM_BATCH, names.len()))
         let r = ssm_call(c, area, "GetParameters", ssm_body(batch))?
         if r.status != 200 { fail err(ssm_problem(c, "GetParameters", r)) }
-        read_parameters(r.body, batch, mut out)?
+        read_parameters(r.body, batch, mut out, mut plain)?
         at += SSM_BATCH
     }
     out
@@ -41,7 +42,7 @@ pub fn ssm_body(names: Vec<str>) -> str {
 }
 
 /// SSM answers with a bare name even when asked by ARN, `name:version` or `name:label`.
-pub fn read_parameters(body: str, asked: Vec<str>, mut out: Map<str, str>) fails { Error } {
+pub fn read_parameters(body: str, asked: Vec<str>, mut out: Map<str, str>, mut plain: Vec<str>) fails { Error } {
     let v = std.json.Value.parse(body) ?? fail err("SSM returned an unreadable response")
     let list = v.get_view("Parameters") ?? fail err("SSM returned no Parameters")
     for i in 0..list.len() {
@@ -50,8 +51,11 @@ pub fn read_parameters(body: str, asked: Vec<str>, mut out: Map<str, str>) fails
         let arn = get_str(p, "ARN") ?? ""
         let selector = get_str(p, "Selector") ?? ""
         let value = get_str(p, "Value") ?? fail err("SSM returned $name without a value")
+        let kind = get_str(p, "Type") ?? ""
         for a in asked {
-            if a == "$name$selector" || (!arn.is_empty() && a == "$arn$selector") { out.insert(a.clone(), value.clone()) }
+            if a != "$name$selector" && (arn.is_empty() || a != "$arn$selector") { continue }
+            out.insert(a.clone(), value.clone())
+            if kind == "String" || kind == "StringList" { plain.push(a.clone()) }
         }
     }
 }
