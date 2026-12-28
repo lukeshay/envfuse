@@ -83,6 +83,17 @@ pub fn plan(entries: Vec<EnvEntry>, vars: Map<str, Var>) -> Vec<Want> needs { st
     out
 }
 
+/// The included entries that `plan` drops because they're already set, with the values they have.
+pub fn already_set(entries: Vec<EnvEntry>, vars: Map<str, Var>) -> Vec<(str, str)> needs { std.sys.Env } fails { Error } {
+    let out: Vec<(str, str)> = []
+    for e in entries {
+        let value = std.sys.Env.var_non_empty(e.name) ?? continue
+        let on = try { e.include.is_on(vars)? } catch { Error { msg } => fail err("env.${e.name}: $msg") }
+        if on { out.push((e.name.clone(), value)) }
+    }
+    out
+}
+
 /// Every variable to set. Fails with all the missing required ones at once.
 pub fn settle(wants: Vec<Want>, got: Map<str, str>) -> Vec<(str, str)> fails { Error } {
     let out: Vec<(str, str)> = []

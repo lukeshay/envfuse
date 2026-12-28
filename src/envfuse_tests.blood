@@ -91,6 +91,29 @@ test "set takes a name and maybe a value" {
     assert (try parse_args(["-y", "--", "set"])).is_err()
 }
 
+test "exports are quoted for each format" {
+    assert format_env([("A", "x y"), ("B", "it's $$5")], .Shell)? == "export A='x y'\nexport B='it'\\''s $$5'\n"
+    assert format_env([("A", " \"x\" $$y #")], .Docker)? == "A= \"x\" $$y #\n"
+    assert format_env([("A", "a\n$$b\"\\n"), ("B", "it's")], .Dotenv)? == "A='a\n$$b\"\\n'\nB=\"it's\"\n"
+    assert format_env([("A-B", "a\n\"'\\")], .Json)? == "{\n  \"A-B\": \"a\\n\\\"'\\\\\"\n}\n"
+}
+
+test "exports refuse what a format can't hold" {
+    for bad in ["it's $$5", "it's \"x\"", "it's\\", "a\\", "a\\\\b", "a\r\nb", "$${B}"] { assert (try format_env([("A", bad.clone())], .Dotenv)).is_err() }
+    for bad in ["a\nb", "a\rb"] { assert (try format_env([("A", bad.clone())], .Docker)).is_err() }
+    for f in [Format.Dotenv, Format.Docker, Format.Shell] {
+        for bad in ["A-B", "1A", "", "A;id", "A B"] { assert (try format_env([(bad.clone(), "x")], f)).is_err() }
+        assert (try format_env([("A", "a\0b")], f)).is_err()
+    }
+}
+
+test "--format needs export" {
+    assert parse_args(["export"])?.format.is_none()
+    assert parse_args(["export", "--format=json"])?.format == .Some(.Json)
+    assert (try parse_args(["export", "--format", "xml"])).is_err()
+    assert (try parse_args(["--format", "json", "--", "x"])).is_err()
+}
+
 test "only the last line break is dropped" {
     assert without_line_break("a\n") == "a"
     assert without_line_break("a\r\n") == "a"
