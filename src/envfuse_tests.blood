@@ -91,6 +91,42 @@ test "set takes a name and maybe a value" {
     assert (try parse_args(["-y", "--", "set"])).is_err()
 }
 
+test "check says where each variable comes from" {
+    let conf = Config.parse("{\"env\":{\"A\":\"ssm:///a\",\"LONG\":{\"from\":\"ssm:///b\",\"default\":\"secret\"},\"C\":{\"from\":\"ssm:///c\",\"optional\":true},\"D\":\"ssm:///d\",\"E\":{\"default\":1},\"F\":\"ssm:///f\",\"G\":\"ssm:///g\"}}")?
+    let wants: Vec<Want> = []
+    for w in [("A", "ssm:///a", false), ("C", "ssm:///c", true), ("D", "ssm:///d", false)] {
+        wants.push(Want { env: w.0.clone(), ref: .Some(parse_ref(w.1)?), optional: w.2, fallback: .None })
+        if w.0 == "A" { wants.push(Want { env: "LONG", ref: .Some(parse_ref("ssm:///b")?), optional: false, fallback: .Some("secret") }) }
+    }
+    wants.push(Want { env: "E", ref: .None, optional: false, fallback: .Some("1") })
+    let got: Map<str, str> = Map.new()
+    got.insert("ssm:///a", "secret")
+    assert report(conf.env, wants, ["F"], got) == "A     found         ssm:///a\nLONG  default       ssm:///b\nC     skipped       ssm:///c\nD     missing       ssm:///d\nE     default\nF     already set\nG     not included\n"
+}
+
+test "exports are quoted for each format" {
+    assert format_env([("A", "x y"), ("B", "it's $$5")], .Shell)? == "export A='x y'\nexport B='it'\\''s $$5'\n"
+    assert format_env([("A", " \"x\" $$y #")], .Docker)? == "A= \"x\" $$y #\n"
+    assert format_env([("A", "a\n$$b\"\\n"), ("B", "it's")], .Dotenv)? == "A='a\n$$b\"\\n'\nB=\"it's\"\n"
+    assert format_env([("A-B", "a\n\"'\\")], .Json)? == "{\n  \"A-B\": \"a\\n\\\"'\\\\\"\n}\n"
+}
+
+test "exports refuse what a format can't hold" {
+    for bad in ["it's $$5", "it's \"x\"", "it's\\", "a\\", "a\\\\b", "a\r\nb", "$${B}"] { assert (try format_env([("A", bad.clone())], .Dotenv)).is_err() }
+    for bad in ["a\nb", "a\rb"] { assert (try format_env([("A", bad.clone())], .Docker)).is_err() }
+    for f in [Format.Dotenv, Format.Docker, Format.Shell] {
+        for bad in ["A-B", "1A", "", "A;id", "A B"] { assert (try format_env([(bad.clone(), "x")], f)).is_err() }
+        assert (try format_env([("A", "a\0b")], f)).is_err()
+    }
+}
+
+test "--format needs export" {
+    assert parse_args(["export"])?.format.is_none()
+    assert parse_args(["export", "--format=json"])?.format == .Some(.Json)
+    assert (try parse_args(["export", "--format", "xml"])).is_err()
+    assert (try parse_args(["--format", "json", "--", "x"])).is_err()
+}
+
 test "names are read from a .env file" {
     let text = "# A=1\n\nB=2\r\n export C = 'x' # y\nB=3\nnot a line\nPEM=\"-----BEGIN\nD=no\nE=\\\"no\n-----END\"\nF='it\nG=no'\nH=\"a\\\"b\"\nI=\n1J=no\nK L=no\nM=it's\n"
     assert dotenv_names(text) == ["B", "C", "PEM", "F", "H", "I", "M"]

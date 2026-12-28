@@ -1,0 +1,74 @@
+/// `envfuse export`: prints the variables for tools that envfuse can't start.
+namespace envfuse
+
+@derive(Copy, Eq)
+pub enum Format { Dotenv, Docker, Json, Shell }
+
+pub fn Format.parse(word: str) -> Format fails { Error } {
+    match word {
+        "dotenv" => .Dotenv,
+        "docker" => .Docker,
+        "json" => .Json,
+        "shell" => .Shell,
+        _ => fail err("unknown format \"$word\" (supported: dotenv, docker, json, shell)"),
+    }
+}
+
+/// Everything a command would see, in the config's order: what's already set counts too, as whatever
+/// reads this might not have the same environment.
+pub fn export_env(path: str, a: Args) needs { Host } fails { Error } {
+    let conf = read_config(path, a.vars)?
+    let values: Map<str, str> = Map.new()
+    for v in already_set(conf.0.env, conf.1)? { values.insert(v.0.clone(), v.1.clone()) }
+    let wants = plan(conf.0.env, conf.1)?
+    for v in settle(wants, fetch(wants, a.profile, conf.0.regions)?)? { values.insert(v.0.clone(), v.1.clone()) }
+    let sorted: Vec<(str, str)> = []
+    for e in conf.0.env { if values.get_cloned(e.name) is .Some(v) { sorted.push((e.name.clone(), v)) } }
+    // Printed in one go, so that a failure prints nothing.
+    std.sys.Stdio.write_out(format_env(sorted, a.format ?? .Dotenv)?) ?? fail err("cannot write the output")
+}
+
+pub fn format_env(values: Vec<(str, str)>, format: Format) -> str fails { Error } {
+    if format == .Json {
+        let o = std.json.object()
+        for v in values { o.push(v.0, json_str(v.1)) }
+        return "${std.json.format_pretty(o.finish().encode()) ?? fail err("cannot write JSON")}\n"
+    }
+    let out = ""
+    for v in values {
+        // A shell would run anything else in a name.
+        if !is_plain_name(v.0) { fail err("${v.0} can't be exported in this format, as its name isn't only letters, digits and _; use --format json") }
+        if v.1.contains("\0") { fail err("the value of ${v.0} can't be an environment variable") }
+        out.push(match format {
+            .Shell => "export ${v.0}='${v.1.replace("'", "'\\''")}'\n",
+            .Docker => "${v.0}=${docker_value(v.0, v.1)?}\n",
+            _ => "${v.0}=${dotenv_value(v.0, v.1)?}\n",
+        })
+    }
+    out
+}
+
+priv fn is_plain_name(name: str) -> bool {
+    if name.is_empty() || (name.byte(0) >= '0' && name.byte(0) <= '9') { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') { return false }
+    }
+    true
+}
+
+/// Docker takes everything after the `=` as it is, quotes too, so there's no way to write a line break.
+priv fn docker_value(name: str, value: str) -> str fails { Error } {
+    if value.contains("\n") || value.contains("\r") { fail err("the value of $name has a line break, which Docker's env files can't hold; use --format json or shell") }
+    value.clone()
+}
+
+/// Tools disagree on escapes, so this only uses quotes that they all read the same way.
+/// python-dotenv fills in `${NAME}` even in single quotes.
+priv fn dotenv_value(name: str, value: str) -> str fails { Error } {
+    if !value.contains("\r") && !value.contains("$${") {
+        if !value.contains("'") && !value.contains("\\\\") && !value.ends_with("\\") { return "'$value'" }
+        if !value.contains("\"") && !value.contains("\\") && !value.contains("$$") && !value.contains("`") { return "\"$value\"" }
+    }
+    fail err("the value of $name has characters that dotenv files can't hold reliably; use --format json or shell")
+}

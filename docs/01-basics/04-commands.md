@@ -9,6 +9,8 @@ description: Every envfuse command and option.
 |---|---|
 | `envfuse [options] -- <command> [args...]` | Loads the variables, then runs the command |
 | `envfuse [options] set <NAME> [value]` | [Stores a value](../02-guides/01-setting-values.md) where `NAME`'s `from` points |
+| `envfuse [options] check` | [Shows where each variable comes from](#check-your-config), without its value |
+| `envfuse [options] export` | [Prints the variables and their values](../02-guides/04-exporting.md) |
 | `envfuse init [file]` | [Creates `envfuse.json`](01-getting-started.md#start-from-a-env-file), with the names in a `.env` file if you give one |
 | `envfuse schema` | Prints the JSON Schema for `envfuse.json` |
 | `envfuse update` | Installs the latest release over this one (needs `curl`). If you used Homebrew, run `brew upgrade envfuse` instead |
@@ -22,7 +24,32 @@ description: Every envfuse command and option.
 | `-c`, `--config <path>` | Uses this config file. By default, envfuse looks for `envfuse.json` in the current folder, then each parent |
 | `--var <name=value>` | Sets a var that the config declares. Repeat it to set more |
 | `--profile <name>` | Uses this AWS profile, ignoring any AWS credentials in the environment |
+| `--format <format>` | With `export`, one of `dotenv` (the default), `docker`, `json` or `shell` |
 | `-y`, `--yes` | With `set`, skips the confirmation |
+
+## Check your config
+
+`envfuse check` looks up every variable, as running a command would, but only shows where each one comes from:
+
+```console
+$ envfuse --var env=prod check
+DATABASE_URL  found         ssm:///app/prod/DATABASE_URL
+SENTRY_DSN    skipped       ssm:///app/prod/SENTRY_DSN
+LOG_LEVEL     default       ssm:///app/prod/LOG_LEVEL
+DEBUG_TOKEN   not included
+NODE_ENV      already set
+```
+
+| Result | Meaning |
+|---|---|
+| `found` | It has a value there |
+| `default` | It uses its `default` |
+| `skipped` | It wasn't found, but it's `optional` |
+| `missing` | It wasn't found, and it's required |
+| `not included` | Its `include` is false |
+| `already set` | It's in your environment, so envfuse leaves it as it is |
+
+It exits with 1 if anything is missing or can't be read, so you can use it in CI. It needs the same AWS permissions as running a command.
 
 ## How your command runs
 
