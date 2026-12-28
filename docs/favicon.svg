@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- A padlock, like the action's icon on the GitHub Marketplace. -->
+  <path fill="none" stroke="#1f9d55" stroke-width="3.5" d="M9.500 15v-5a6.500 6.500 0 0 1 13 0v5" />
+  <rect x="5" y="14" width="22" height="16" rx="3" fill="#1f9d55" />
+  <path stroke="#fff" stroke-width="3" stroke-linecap="round" d="M16 20v4" />
+</svg>

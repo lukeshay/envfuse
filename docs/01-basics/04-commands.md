@@ -9,7 +9,7 @@ description: Every envfuse command and option.
 | Command | What it does |
 |---|---|
 | `envfuse [options] -- <command> [args...]` | Loads the variables, then runs the command |
-| `envfuse [options] set <NAME> [value]` | [Stores a value](../guides/setting-values.html) where `NAME`'s `from` points |
+| `envfuse [options] set <NAME> [value]` | [Stores a value](../02-guides/01-setting-values.md) where `NAME`'s `from` points |
 | `envfuse schema` | Prints the JSON Schema for `envfuse.json` |
 | `envfuse update` | Installs the latest release over this one (needs `curl`). If you used Homebrew, run `brew upgrade envfuse` instead |
 | `envfuse version` | Prints the version (also `--version`) |

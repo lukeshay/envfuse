@@ -19,7 +19,7 @@ If you use your own KMS key, you also need `kms:Decrypt` to read. To set, you ne
 
 ## Region
 
-envfuse uses the first of `AWS_REGION`, the source's region in [`defaults`](../basics/configuration.html#defaults), `AWS_DEFAULT_REGION` and your profile's region.
+envfuse uses the first of `AWS_REGION`, the source's region in [`defaults`](../01-basics/02-configuration.md#defaults), `AWS_DEFAULT_REGION` and your profile's region.
 
 ## Credentials
 
@@ -43,4 +43,5 @@ SSO and `aws login` sessions are refreshed when they can be, and the new tokens 
 
 HTTP proxies, custom CA bundles, IPv6-only endpoints and servers without TLS 1.3 aren't supported.
 
-Roles that need MFA ask for a code on every run.
+> [!NOTE]
+> Roles that need MFA ask for a code on every run.

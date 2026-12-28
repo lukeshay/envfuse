@@ -8,7 +8,7 @@ description: Load secrets in a workflow.
 
 This signs in to AWS with OIDC, then runs a deploy with its secrets loaded:
 
-```yaml
+```yaml title=".github/workflows/deploy.yml" {11-12}
 permissions:
   id-token: write
   contents: read

@@ -12,9 +12,10 @@ envfuse --var env=dev -- npm start
 ```
 
 - **Nothing is written to disk.** Secrets go straight into your command's environment.
-- **One file for every environment.** Use [vars and expressions](basics/vars.html) to switch between dev and prod.
-- **It uses the AWS sign-in you already have.** envfuse is a single binary that doesn't need the AWS CLI, and it finds [credentials](guides/aws.html) in the same places.
+- **One file for every environment.** Use [vars and expressions](01-basics/03-vars.md) to switch between dev and prod.
+- **It uses the AWS sign-in you already have.** envfuse is a single binary that doesn't need the AWS CLI, and it finds [credentials](02-guides/02-aws.md) in the same places.
 
-To set it up, read [Getting Started](basics/getting-started.html).
+To set it up, read [Getting Started](01-basics/01-getting-started.md).
 
-> **Warning:** envfuse fetches secrets using [Blood](https://blood-lang.org)'s TLS and cryptography, which are pre-alpha and haven't been audited.
+> [!WARNING]
+> envfuse fetches secrets using [Blood](https://blood-lang.org)'s TLS and cryptography, which are pre-alpha and haven't been audited.
