@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.0 (2026-12-28)
+
+### Features
+
+- mask secrets in GitHub Actions logs (#21) ([cc0cd15](https://github.com/lukeshay/envfuse/commit/cc0cd156d7f1fb22c05df46e8e65b6c90edea1b7))
+- add an init command (#20) ([1356645](https://github.com/lukeshay/envfuse/commit/135664521beaa5ff4d9faab336df873a9c6ecdc6))
+- add an export command (#19) ([7f42069](https://github.com/lukeshay/envfuse/commit/7f4206988225b32dc1e267b7c630a4b6a45acfa1))
+- add a check command (#18) ([d593284](https://github.com/lukeshay/envfuse/commit/d593284ecdb30ef7ba3323171ad44813facd942c))
+
+### Documentation
+
+- upgrade docfuse to 0.4.0 and use its new features (#17) ([8871702](https://github.com/lukeshay/envfuse/commit/8871702fdf1a8b472ad1d97f07d048dee58afcdb))
+- upgrade docfuse to 0.3.0 and use its new features (#16) ([c6eeac0](https://github.com/lukeshay/envfuse/commit/c6eeac0b55225a019f1413c2c9864a50da74a0cc))
+
+### Other changes
+
+- keep a release PR open and up to date (#14) ([36e4357](https://github.com/lukeshay/envfuse/commit/36e4357933bcba24addd5bbed7b24278718c0359))
+
+[All changes](https://github.com/lukeshay/envfuse/compare/v0.3.0...v0.4.0)
+
 ## 0.3.0 (2026-12-27)
 
 ### Features
