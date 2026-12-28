@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
           # Each page shows the date of its last commit.
           fetch-depth: 0
-      - uses: lukeshay/docfuse@v0.3.0
+      - uses: lukeshay/docfuse@v0.4.0
       - run: docfuse build
       - if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5

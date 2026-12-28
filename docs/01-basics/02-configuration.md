@@ -1,6 +1,5 @@
 ---
 title: Configuration
-section: Basics
 description: List the variables to set in envfuse.json.
 ---
 

@@ -1,6 +1,5 @@
 ---
 title: Setting Values
-section: Guides
 description: Store a secret with envfuse set.
 ---
 

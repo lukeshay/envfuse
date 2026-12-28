@@ -1,6 +1,5 @@
 ---
 title: Getting Started
-section: Basics
 description: Install envfuse and run your first command with it.
 ---
 
@@ -48,6 +47,8 @@ There are builds for Linux (x64, arm64), macOS on Apple silicon, and Windows (x6
 
 ## Run a command
 
+<Steps>
+
 1. Create `envfuse.json` in your project:
 
    ```json title="envfuse.json"
@@ -69,6 +70,8 @@ There are builds for Linux (x64, arm64), macOS on Apple silicon, and Windows (x6
    ```sh
    envfuse -- npm start
    ```
+
+</Steps>
 
 `npm start` now sees `DATABASE_URL`, read from `/app/dev/DATABASE_URL`, and `LOG_LEVEL`.
 
