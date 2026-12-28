@@ -83,18 +83,30 @@ pub fn plan(entries: Vec<EnvEntry>, vars: Map<str, Var>) -> Vec<Want> needs { st
     out
 }
 
+/// Where a variable's value comes from, once its source has been asked.
+pub enum Outcome {
+    Found { value: str }
+    Default { value: str }
+    /// Optional, and not found.
+    Skipped
+    Missing
+}
+
+pub fn Want.outcome(w: Want, got: Map<str, str>) -> Outcome {
+    if w.ref is .Some(r) { if got.get_cloned(r.uri()) is .Some(value) { return .Found(value) } }
+    if w.fallback is .Some(value) { return .Default(value.clone()) }
+    if w.optional { .Skipped } else { .Missing }
+}
+
 /// Every variable to set. Fails with all the missing required ones at once.
 pub fn settle(wants: Vec<Want>, got: Map<str, str>) -> Vec<(str, str)> fails { Error } {
     let out: Vec<(str, str)> = []
     let missing = ""
     for w in wants {
-        let value: Option<str> = if w.ref is .Some(r) { got.get_cloned(r.uri()) } else { .None }
-        if value is .Some(v) {
-            out.push((w.env.clone(), v.clone()))
-        } else if w.fallback is .Some(v) {
-            out.push((w.env.clone(), v.clone()))
-        } else if !w.optional {
-            if w.ref is .Some(r) { missing.push("\n  ${w.env} (${r.uri()})") }
+        match w.outcome(got) {
+            .Found(value) | .Default(value) => out.push((w.env.clone(), value.clone())),
+            .Skipped => (),
+            .Missing => if w.ref is .Some(r) { missing.push("\n  ${w.env} (${r.uri()})") },
         }
     }
     if !missing.is_empty() { fail err("missing required values:$missing") }

@@ -526,11 +526,29 @@ def cli():
     ]:
         r = go(bad, ["--", "true"])
         check(f"config: {name}", r.returncode == 1 and why in r.stderr, r)
+    checking(go)
     secrets(go)
     schema(go)
     h = Home(files={"sub/deep/x": ""})
     r = subprocess.run([BIN, "--", "printenv", "WHO"], cwd=os.path.join(h.dir, "sub/deep"), env=h.env(ENV), capture_output=True, text=True)
     check("config is found in a parent folder", r.stdout == "ENV\n", r)
+
+
+def checking(go):
+    conf = {"env": {"P1": "ssm:///app/dev/P1", "DB_PASS": "secretsmanager://app/dev/db#password", "LEVEL": {"from": "ssm:///nope", "default": "hidden"},
+                    "MAYBE": {"from": "ssm:///nope", "optional": True}, "OFF": {"from": "ssm:///nope", "include": False}, "MINE": "ssm:///nope"}}
+    r = go(conf, ["check"], env={"MINE": "hidden"})
+    check("check shows where each variable comes from", r.returncode == 0 and [l.split(maxsplit=1) for l in r.stdout.splitlines()] == [
+        ["P1", "found         ssm:///app/dev/P1"], ["DB_PASS", "found         secretsmanager://app/dev/db#password"], ["LEVEL", "default       ssm:///nope"],
+        ["MAYBE", "skipped       ssm:///nope"], ["OFF", "not included"], ["MINE", "already set"]], r)
+    check("check never shows a value", not any(v in r.stdout + r.stderr for v in ("hidden", "value-1", "p@ss")), r)
+    r = go(conf, ["check"])
+    check("check fails if a value is missing", r.returncode == 1 and "MINE     missing       ssm:///nope" in r.stdout and "MINE (ssm:///nope)" in r.stderr, r)
+    r = go(CONFIG, ["--var", "env=dev", "check"])
+    check("check uses vars", r.returncode == 0 and "ssm:///app/dev/" in r.stdout, r)
+    for args in (["check", "--", "true"], ["check", "set", "A"]):
+        r = go(conf, args)
+        check(f"{' '.join(args)} is refused", r.returncode == 1 and "only one command at a time" in r.stderr, r)
 
 
 def secrets(go):
