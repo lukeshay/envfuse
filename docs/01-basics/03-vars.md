@@ -1,6 +1,5 @@
 ---
 title: Vars and Expressions
-section: Basics
 description: Use one config for every environment.
 ---
 

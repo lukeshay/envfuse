@@ -1,6 +1,5 @@
 ---
 title: GitHub Actions
-section: Guides
 description: Load secrets in a workflow.
 ---
 

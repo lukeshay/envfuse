@@ -5,6 +5,9 @@ url = 'https://lukeshay.github.io/envfuse'
 logo = 'favicon.svg'
 edit_url = 'https://github.com/lukeshay/envfuse/edit/main/docs'
 
+[links]
+Releases = 'https://github.com/lukeshay/envfuse/releases'
+
 [social]
 github = 'lukeshay/envfuse'
 

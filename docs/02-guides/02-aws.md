@@ -1,6 +1,5 @@
 ---
 title: AWS
-section: Guides
 description: The permissions, region and credentials that envfuse uses.
 ---
 
