@@ -11,6 +11,7 @@ description: Every envfuse command and option.
 | `envfuse [options] set <NAME> [value]` | [Stores a value](../02-guides/01-setting-values.md) where `NAME`'s `from` points |
 | `envfuse [options] check` | [Shows where each variable comes from](#check-your-config), without its value |
 | `envfuse [options] export` | [Prints the variables and their values](../02-guides/04-exporting.md) |
+| `envfuse init [file]` | [Creates `envfuse.json`](01-getting-started.md#start-from-a-env-file), with the names in a `.env` file if you give one |
 | `envfuse schema` | Prints the JSON Schema for `envfuse.json` |
 | `envfuse update` | Installs the latest release over this one (needs `curl`). If you used Homebrew, run `brew upgrade envfuse` instead |
 | `envfuse version` | Prints the version (also `--version`) |

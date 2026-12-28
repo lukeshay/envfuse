@@ -528,6 +528,7 @@ def cli():
         check(f"config: {name}", r.returncode == 1 and why in r.stderr, r)
     checking(go)
     exporting(go)
+    starting()
     secrets(go)
     schema(go)
     h = Home(files={"sub/deep/x": ""})
@@ -574,6 +575,34 @@ def exporting(go):
     check("docker values aren't quoted", r.stdout == f"MINE=mine\nP1=value-1\nTRICKY=a b\nDB_PASS={want['DB_PASS']}\n", r)
     r = go(conf, ["export"])
     check("export fails if a value is missing", r.returncode == 1 and r.stdout == "" and "MINE (ssm:///nope)" in r.stderr, r)
+
+
+def starting():
+    def fresh(files=None):
+        h = Home(files=files)
+        os.remove(os.path.join(h.dir, "envfuse.json"))
+        return h
+
+    spec = json.loads(subprocess.run([BIN, "schema"], capture_output=True, text=True).stdout)
+    h = fresh()
+    r = run(h, ["init"])
+    check("init creates a valid config", r.returncode == 0 and Draft7Validator(spec).is_valid(h.read("envfuse.json")) and list(h.read("envfuse.json")["env"]) == ["DATABASE_URL", "LOG_LEVEL"], r)
+    before = h.read("envfuse.json")
+    r = run(h, ["init"])
+    check("init never replaces a config", r.returncode == 1 and "already exists" in r.stderr and h.read("envfuse.json") == before, r)
+    h = fresh({".env": "P1=hunter2\nexport P2='hunter2'\n"})
+    r = run(h, ["init", ".env", "-c", "conf.json"])
+    with open(os.path.join(h.dir, "conf.json")) as f:
+        text = f.read()
+    check("init takes the names from a .env file, but not the values", r.returncode == 0 and list(json.loads(text)["env"]) == ["P1", "P2"] and "hunter2" not in text + r.stdout, (r, text))
+    with open(os.path.join(h.dir, "conf.json"), "w") as f:
+        f.write(re.sub("ssm:///[^/]+/", "ssm:///app/", text))
+    r = run(h, ["-c", "conf.json", "--", "printenv", "P2"], ENV)
+    check("the new config works", r.stdout == "value-2\n", r)
+    for name, args, why in [("a missing file", ["init", "nope"], "cannot read nope"), ("an empty file", ["init", "empty"], "empty has no variables")]:
+        h = fresh({"empty": "# nothing\n"})
+        r = run(h, args)
+        check(f"init refuses {name}", r.returncode == 1 and why in r.stderr and not os.path.exists(os.path.join(h.dir, "envfuse.json")), r)
 
 
 def secrets(go):

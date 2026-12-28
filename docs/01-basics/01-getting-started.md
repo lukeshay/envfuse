@@ -49,7 +49,7 @@ There are builds for Linux (x64, arm64), macOS on Apple silicon, and Windows (x6
 
 <Steps>
 
-1. Create `envfuse.json` in your project:
+1. Create `envfuse.json` in your project. `envfuse init` makes one to start from:
 
    ```json title="envfuse.json"
    {
@@ -77,6 +77,16 @@ There are builds for Linux (x64, arm64), macOS on Apple silicon, and Windows (x6
 
 > [!IMPORTANT]
 > You need AWS credentials that can read the parameter. See [AWS](../02-guides/02-aws.md).
+
+## Start from a .env file
+
+If your project has a `.env` file, give it to `envfuse init`:
+
+```sh
+envfuse init .env
+```
+
+This creates an `envfuse.json` that reads each of its variables from SSM, at `/<folder>/{env}/<NAME>`. It only copies the names, never the values. For anything that isn't a secret, replace the address with `{ "default": "..." }`. Then [store the secrets](../02-guides/01-setting-values.md).
 
 ## Next steps
 
