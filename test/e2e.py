@@ -527,6 +527,7 @@ def cli():
         r = go(bad, ["--", "true"])
         check(f"config: {name}", r.returncode == 1 and why in r.stderr, r)
     checking(go)
+    exporting(go)
     secrets(go)
     schema(go)
     h = Home(files={"sub/deep/x": ""})
@@ -549,6 +550,30 @@ def checking(go):
     for args in (["check", "--", "true"], ["check", "set", "A"]):
         r = go(conf, args)
         check(f"{' '.join(args)} is refused", r.returncode == 1 and "only one command at a time" in r.stderr, r)
+
+
+def exporting(go):
+    conf = {"env": {"MINE": "ssm:///nope", "P1": "ssm:///app/dev/P1", "OFF": {"default": "x", "include": False}, "TRICKY": "ssm:///app/dev/TRICKY",
+                    "DB_PASS": "secretsmanager://app/dev/db#password", "NONE": {"from": "ssm:///nope", "optional": True}, "QUOTE": {"default": "it's $HOME `id` \\"}}}
+    want = {"MINE": "mine", "P1": "value-1", "TRICKY": PARAMS["/app/dev/TRICKY"], "DB_PASS": DB["password"], "QUOTE": "it's $HOME `id` \\"}
+    mine = {"MINE": "mine", "OFF": "off"}
+    utf8 = {"encoding": "utf-8"}
+    r = go(conf, ["export", "--format", "json"], env=mine, **utf8)
+    check("export prints what a command would see, in order", r.returncode == 0 and list(json.loads(r.stdout or "{}").items()) == list(want.items()), r)
+    r = go(conf, ["export", "--format=shell"], env=mine, **utf8)
+    dump = f"{r.stdout}\nexec '{sys.executable}' -c 'import os, json; print(json.dumps(dict(os.environ)))'"
+    sh = subprocess.run(["sh", "-c", dump], capture_output=True, text=True, env={"PATH": os.environ["PATH"], "HOME": "/", **({"SYSTEMROOT": os.environ["SYSTEMROOT"]} if WINDOWS else {})})
+    got = json.loads(sh.stdout or "{}")
+    check("a shell reads the export back", {k: got.get(k) for k in want} == want and "OFF" not in got, (r, sh))
+    r = go(conf, ["export"], env=mine, **utf8)
+    check("a value the format can't hold is named, and nothing is printed", r.returncode == 1 and r.stdout == "" and "the value of QUOTE" in r.stderr and "`id`" not in r.stderr, r)
+    del conf["env"]["QUOTE"]
+    r = go(conf, ["export"], env=mine, **utf8)
+    check("dotenv is the default", r.returncode == 0 and r.stdout == f"MINE='mine'\nP1='value-1'\nTRICKY='{want['TRICKY']}'\nDB_PASS='{want['DB_PASS']}'\n", r)
+    r = go(conf, ["export", "--format", "docker"], env={**mine, "TRICKY": "a b"}, **utf8)
+    check("docker values aren't quoted", r.stdout == f"MINE=mine\nP1=value-1\nTRICKY=a b\nDB_PASS={want['DB_PASS']}\n", r)
+    r = go(conf, ["export"])
+    check("export fails if a value is missing", r.returncode == 1 and r.stdout == "" and "MINE (ssm:///nope)" in r.stderr, r)
 
 
 def secrets(go):

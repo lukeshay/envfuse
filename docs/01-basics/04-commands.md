@@ -10,6 +10,7 @@ description: Every envfuse command and option.
 | `envfuse [options] -- <command> [args...]` | Loads the variables, then runs the command |
 | `envfuse [options] set <NAME> [value]` | [Stores a value](../02-guides/01-setting-values.md) where `NAME`'s `from` points |
 | `envfuse [options] check` | [Shows where each variable comes from](#check-your-config), without its value |
+| `envfuse [options] export` | [Prints the variables and their values](../02-guides/04-exporting.md) |
 | `envfuse schema` | Prints the JSON Schema for `envfuse.json` |
 | `envfuse update` | Installs the latest release over this one (needs `curl`). If you used Homebrew, run `brew upgrade envfuse` instead |
 | `envfuse version` | Prints the version (also `--version`) |
@@ -22,6 +23,7 @@ description: Every envfuse command and option.
 | `-c`, `--config <path>` | Uses this config file. By default, envfuse looks for `envfuse.json` in the current folder, then each parent |
 | `--var <name=value>` | Sets a var that the config declares. Repeat it to set more |
 | `--profile <name>` | Uses this AWS profile, ignoring any AWS credentials in the environment |
+| `--format <format>` | With `export`, one of `dotenv` (the default), `docker`, `json` or `shell` |
 | `-y`, `--yes` | With `set`, skips the confirmation |
 
 ## Check your config

@@ -5,6 +5,7 @@ const USAGE: str = """
 Usage: envfuse [options] -- <command> [args...]
        envfuse [options] set <NAME> [value]
        envfuse [options] check
+       envfuse [options] export [--format <format>]
        envfuse schema | update | version | help
 
 Loads the variables in envfuse.json, then runs the command with them.
@@ -12,6 +13,7 @@ Loads the variables in envfuse.json, then runs the command with them.
 Commands:
   set <NAME> [value]     Store a value where NAME's "from" points; reads stdin or asks if it's left out
   check                  Show where each variable comes from, without its value; fails if one is missing
+  export                 Print the variables and their values
   schema                 Print the JSON Schema for envfuse.json
   update                 Install the latest release over this one
   version                Print the version
@@ -21,6 +23,7 @@ Options:
   -c, --config <path>    Config file (default: envfuse.json here or in a parent folder)
       --var <name=value> Set a var declared in the config; repeatable
       --profile <name>   AWS profile
+      --format <format>  With export: dotenv (the default), docker, json or shell
   -y, --yes              With set, don't ask for confirmation
 """
 
@@ -35,13 +38,15 @@ pub struct Args {
     pub update: bool = false
     pub set: bool = false
     pub check: bool = false
+    pub export: bool = false
+    pub format: Option<Format>
     pub yes: bool = false
     /// What follows `set`.
     pub words: Vec<str> = []
 }
 
 pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
-    let out = Args { config: .None, profile: .None, vars: Map.new(), command: [] }
+    let out = Args { config: .None, profile: .None, vars: Map.new(), command: [], format: .None }
     let i: u64 = 0
     while i < argv.len() {
         let word: str = argv[i].clone()
@@ -51,6 +56,7 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
         if out.set && !word.starts_with("-") { out.words.push(word); continue }
         if word == "set" { out.set = true; continue }
         if word == "check" { out.check = true; continue }
+        if word == "export" { out.export = true; continue }
         if word == "schema" { out.schema = true; continue }
         if word == "update" { out.update = true; continue }
         if word == "help" || word == "-h" || word == "--help" { out.help = true; continue }
@@ -64,7 +70,7 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
                 value = .Some(word[at + 1..].clone())
             }
         }
-        if flag != "-c" && flag != "--config" && flag != "--var" && flag != "--profile" { fail err("unknown option $flag") }
+        if flag != "-c" && flag != "--config" && flag != "--var" && flag != "--profile" && flag != "--format" { fail err("unknown option $flag") }
         if value.is_none() {
             if i >= argv.len() { fail err("$flag needs a value") }
             value = .Some(argv[i].clone())
@@ -74,6 +80,8 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
         if flag == "--var" {
             let at = v.find("=") ?? fail err("--var needs name=value")
             out.vars.insert(v[0..at].clone(), v[at + 1..].clone())
+        } else if flag == "--format" {
+            out.format = .Some(Format.parse(v)?)
         } else if flag == "--profile" {
             out.profile = .Some(v)
         } else {
@@ -86,6 +94,7 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
     }
     if out.set && (out.words.is_empty() || out.words.len() > 2) { fail err("set needs a name and at most one value: envfuse set <NAME> [value]") }
     if out.yes && !out.set { fail err("--yes only works with set") }
+    if out.format.is_some() && !out.export { fail err("--format only works with export") }
     out
 }
 
@@ -120,16 +129,17 @@ priv fn run() -> u8 needs { Host, std.sys.ProcSys, std.sys.Signals } fails { Err
     let a = parse_args(std.os.args())?
     if !a.update { suggest_update() }
     if a.help { std.sys.Stdio.write_out("$USAGE\n") ?? (); return 0 }
-    if a.version || a.schema || a.update || a.check { if a.set || !a.command.is_empty() { fail err("only one command at a time") } }
+    if a.version || a.schema || a.update || a.check || a.export { if a.set || !a.command.is_empty() { fail err("only one command at a time") } }
     if a.version { std.sys.Stdio.write_out("envfuse $VERSION\n") ?? (); return 0 }
     if a.schema { std.sys.Stdio.write_out("$SCHEMA\n") ?? (); return 0 }
     if a.update { update()?; return 0 }
-    if !a.set && !a.check && a.command.is_empty() { fail err("no command given; see envfuse --help") }
+    if !a.set && !a.export && !a.check && a.command.is_empty() { fail err("no command given; see envfuse --help") }
     let path = a.config.clone() ?? find_config()?
     let added: Vec<(str, str)> = []
     try {
         if a.set { return set_env(path, a)? }
         if a.check { check_env(path, a)?; return 0 }
+        if a.export { export_env(path, a)?; return 0 }
         added = load(path, a)?
     } catch { Error { msg } => fail err("$path: $msg") }
     let env = std.sys.Env.snapshot()
