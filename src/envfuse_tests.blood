@@ -91,6 +91,19 @@ test "set takes a name and maybe a value" {
     assert (try parse_args(["-y", "--", "set"])).is_err()
 }
 
+test "check says where each variable comes from" {
+    let conf = Config.parse("{\"env\":{\"A\":\"ssm:///a\",\"LONG\":{\"from\":\"ssm:///b\",\"default\":\"secret\"},\"C\":{\"from\":\"ssm:///c\",\"optional\":true},\"D\":\"ssm:///d\",\"E\":{\"default\":1},\"F\":\"ssm:///f\",\"G\":\"ssm:///g\"}}")?
+    let wants: Vec<Want> = []
+    for w in [("A", "ssm:///a", false), ("C", "ssm:///c", true), ("D", "ssm:///d", false)] {
+        wants.push(Want { env: w.0.clone(), ref: .Some(parse_ref(w.1)?), optional: w.2, fallback: .None })
+        if w.0 == "A" { wants.push(Want { env: "LONG", ref: .Some(parse_ref("ssm:///b")?), optional: false, fallback: .Some("secret") }) }
+    }
+    wants.push(Want { env: "E", ref: .None, optional: false, fallback: .Some("1") })
+    let got: Map<str, str> = Map.new()
+    got.insert("ssm:///a", "secret")
+    assert report(conf.env, wants, ["F"], got) == "A     found         ssm:///a\nLONG  default       ssm:///b\nC     skipped       ssm:///c\nD     missing       ssm:///d\nE     default\nF     already set\nG     not included\n"
+}
+
 test "only the last line break is dropped" {
     assert without_line_break("a\n") == "a"
     assert without_line_break("a\r\n") == "a"

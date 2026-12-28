@@ -4,12 +4,14 @@ namespace envfuse
 const USAGE: str = """
 Usage: envfuse [options] -- <command> [args...]
        envfuse [options] set <NAME> [value]
+       envfuse [options] check
        envfuse schema | update | version | help
 
 Loads the variables in envfuse.json, then runs the command with them.
 
 Commands:
   set <NAME> [value]     Store a value where NAME's "from" points; reads stdin or asks if it's left out
+  check                  Show where each variable comes from, without its value; fails if one is missing
   schema                 Print the JSON Schema for envfuse.json
   update                 Install the latest release over this one
   version                Print the version
@@ -32,6 +34,7 @@ pub struct Args {
     pub schema: bool = false
     pub update: bool = false
     pub set: bool = false
+    pub check: bool = false
     pub yes: bool = false
     /// What follows `set`.
     pub words: Vec<str> = []
@@ -47,6 +50,7 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
         if word == "-y" || word == "--yes" { out.yes = true; continue }
         if out.set && !word.starts_with("-") { out.words.push(word); continue }
         if word == "set" { out.set = true; continue }
+        if word == "check" { out.check = true; continue }
         if word == "schema" { out.schema = true; continue }
         if word == "update" { out.update = true; continue }
         if word == "help" || word == "-h" || word == "--help" { out.help = true; continue }
@@ -116,15 +120,16 @@ priv fn run() -> u8 needs { Host, std.sys.ProcSys, std.sys.Signals } fails { Err
     let a = parse_args(std.os.args())?
     if !a.update { suggest_update() }
     if a.help { std.sys.Stdio.write_out("$USAGE\n") ?? (); return 0 }
-    if a.version || a.schema || a.update { if a.set || !a.command.is_empty() { fail err("only one command at a time") } }
+    if a.version || a.schema || a.update || a.check { if a.set || !a.command.is_empty() { fail err("only one command at a time") } }
     if a.version { std.sys.Stdio.write_out("envfuse $VERSION\n") ?? (); return 0 }
     if a.schema { std.sys.Stdio.write_out("$SCHEMA\n") ?? (); return 0 }
     if a.update { update()?; return 0 }
-    if !a.set && a.command.is_empty() { fail err("no command given; see envfuse --help") }
+    if !a.set && !a.check && a.command.is_empty() { fail err("no command given; see envfuse --help") }
     let path = a.config.clone() ?? find_config()?
     let added: Vec<(str, str)> = []
     try {
         if a.set { return set_env(path, a)? }
+        if a.check { check_env(path, a)?; return 0 }
         added = load(path, a)?
     } catch { Error { msg } => fail err("$path: $msg") }
     let env = std.sys.Env.snapshot()
