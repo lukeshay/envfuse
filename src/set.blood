@@ -112,7 +112,7 @@ pub fn find_target(entries: Vec<EnvEntry>, name: str, vars: Map<str, Var>) -> Ta
     for e in entries {
         if e.name != name { continue }
         let from = e.from.clone() ?? return .Nowhere("env.$name has no from, so there's nowhere to set it")
-        let r = try { parse_ref(render(from, vars)?)? } catch { Error { msg } => fail err("env.$name: $msg") }
+        let r = try { parse_ref(render(from, vars)?)? } catch { Error { msg } => fail err("${e.label()}: $msg") }
         if r.name.starts_with("arn:") { return .Nowhere("env.$name uses an ARN, so it can't be set") }
         if r.source == .Ssm && r.name.contains(":") { return .Nowhere("env.$name is pinned to a version or label (ssm://${r.name}), so it can't be set") }
         return .At(r)

@@ -45,6 +45,7 @@ pub fn parse_ref(uri: str) -> Ref fails { Error } {
         }
     }
     if name.is_empty() { fail err("\"$uri\" has no name") }
+    if source == .Ssm && name.contains("*") { fail err("\"$uri\" can't have a *; to load every parameter under a path, list it in envFrom") }
     Ref { source, name, key }
 }
 
@@ -54,21 +55,24 @@ pub struct Want {
     pub ref: Option<Ref>
     pub optional: bool
     pub fallback: Option<str>
+    /// With `--override`, the value it already has. An optional variable keeps it if nothing is found.
+    pub current: Option<str> = .None
 }
 
-priv fn Flag.is_on(f: Flag, vars: Map<str, Var>) -> bool fails { Error } {
+pub fn Flag.is_on(f: Flag, vars: Map<str, Var>) -> bool fails { Error } {
     match f {
         .Fixed(on) => on,
         .Template(t) => render_bool(t, vars)?,
     }
 }
 
-/// Entries already set in the environment (and not empty) win, so they're dropped here, as are those
-/// not included. The rest of an entry that isn't included is never looked at.
-pub fn plan(entries: Vec<EnvEntry>, vars: Map<str, Var>) -> Vec<Want> needs { std.sys.Env } fails { Error } {
+/// Entries already set in the environment (and not empty) win, so they're dropped here, unless
+/// `override` is on. So are those not included, and the rest of such an entry is never looked at.
+pub fn plan(entries: Vec<EnvEntry>, vars: Map<str, Var>, override: bool) -> Vec<Want> needs { std.sys.Env } fails { Error } {
     let out: Vec<Want> = []
     for e in entries {
-        if std.sys.Env.var_non_empty(e.name).is_some() { continue }
+        let current = std.sys.Env.var_non_empty(e.name)
+        if current.is_some() && !override { continue }
         let r: Option<Ref> = .None
         let fallback: Option<str> = .None
         let optional = false
@@ -77,8 +81,8 @@ pub fn plan(entries: Vec<EnvEntry>, vars: Map<str, Var>) -> Vec<Want> needs { st
             if e.from is .Some(uri) { r = .Some(parse_ref(render(uri, vars)?)?) }
             if e.fallback is .Some(t) { fallback = .Some(render(t, vars)?) }
             optional = e.optional.is_on(vars)?
-        } catch { Error { msg } => fail err("env.${e.name}: $msg") }
-        out.push(Want { env: e.name.clone(), ref: move r, optional, fallback })
+        } catch { Error { msg } => fail err("${e.label()}: $msg") }
+        out.push(Want { env: e.name.clone(), ref: move r, optional, fallback, current })
     }
     out
 }
@@ -87,6 +91,8 @@ pub fn plan(entries: Vec<EnvEntry>, vars: Map<str, Var>) -> Vec<Want> needs { st
 pub enum Outcome {
     Found { value: str }
     Default { value: str }
+    /// Optional, and not found, but already set.
+    Kept { value: str }
     /// Optional, and not found.
     Skipped
     Missing
@@ -95,7 +101,8 @@ pub enum Outcome {
 pub fn Want.outcome(w: Want, got: Map<str, str>) -> Outcome {
     if w.ref is .Some(r) { if got.get_cloned(r.uri()) is .Some(value) { return .Found(value) } }
     if w.fallback is .Some(value) { return .Default(value.clone()) }
-    if w.optional { .Skipped } else { .Missing }
+    if !w.optional { return .Missing }
+    if w.current is .Some(value) { .Kept(value.clone()) } else { .Skipped }
 }
 
 /// The included entries that `plan` drops because they're already set, with the values they have.
@@ -103,7 +110,7 @@ pub fn already_set(entries: Vec<EnvEntry>, vars: Map<str, Var>) -> Vec<(str, str
     let out: Vec<(str, str)> = []
     for e in entries {
         let value = std.sys.Env.var_non_empty(e.name) ?? continue
-        let on = try { e.include.is_on(vars)? } catch { Error { msg } => fail err("env.${e.name}: $msg") }
+        let on = try { e.include.is_on(vars)? } catch { Error { msg } => fail err("${e.label()}: $msg") }
         if on { out.push((e.name.clone(), value)) }
     }
     out
@@ -115,7 +122,7 @@ pub fn settle(wants: Vec<Want>, got: Map<str, str>) -> Vec<(str, str)> fails { E
     let missing = ""
     for w in wants {
         match w.outcome(got) {
-            .Found(value) | .Default(value) => out.push((w.env.clone(), value.clone())),
+            .Found(value) | .Default(value) | .Kept(value) => out.push((w.env.clone(), value.clone())),
             .Skipped => (),
             .Missing => if w.ref is .Some(r) { missing.push("\n  ${w.env} (${r.uri()})") },
         }
@@ -134,14 +141,14 @@ priv fn names_in(wants: Vec<Want>, source: Source) -> Vec<str> {
 }
 
 /// Values by URI. AWS is only contacted when something needs it. `mask` hides the secrets from a
-/// workflow's logs.
-pub fn fetch(wants: Vec<Want>, profile: Option<str>, regions: Regions, mask: bool) -> Map<str, str> needs { Host } fails { Error } {
+/// workflow's logs. What `paths` hold is added to the end of `entries` and `wants`.
+pub fn fetch(mut wants: Vec<Want>, paths: Vec<PathWant>, mut entries: Vec<EnvEntry>, override: bool, profile: Option<str>, regions: Regions, mask: bool) -> Map<str, str> needs { Host } fails { Error } {
     let out: Map<str, str> = Map.new()
     let params = names_in(wants, .Ssm)
     let secrets = names_in(wants, .Secrets)
-    if params.is_empty() && secrets.is_empty() { return out }
+    if params.is_empty() && paths.is_empty() && secrets.is_empty() { return out }
     let a = load_aws(profile)?
-    let first: Source = if params.is_empty() { .Secrets } else { .Ssm }
+    let first: Source = if params.is_empty() && paths.is_empty() { .Secrets } else { .Ssm }
     a.area = pick_region(a, first.scheme(), regions.of(first))?
     check_region(a.area)?
     let c = find_creds(a)?
@@ -149,6 +156,7 @@ pub fn fetch(wants: Vec<Want>, profile: Option<str>, regions: Regions, mask: boo
     let plain: Vec<str> = []
     let secret: Vec<str> = []
     if !params.is_empty() { found = ssm_get(c, a.area, params, mut plain)? }
+    load_paths(c, a.area, paths, override, mut entries, mut wants, mut found, mut plain)?
     let texts: Map<str, str> = Map.new()
     if !secrets.is_empty() {
         let area = pick_region(a, "secretsmanager", regions.secrets)?

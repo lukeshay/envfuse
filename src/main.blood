@@ -5,7 +5,7 @@ const USAGE: str = """
 Usage: envfuse [options] -- <command> [args...]
        envfuse [options] set <NAME> [value]
        envfuse [options] set --from <file>
-       envfuse [options] check
+       envfuse [options] check [--offline]
        envfuse [options] export [--format <format>]
        envfuse init [file]
        envfuse schema | update | version | help
@@ -27,7 +27,9 @@ Options:
   -c, --config <path>    Config file (default: envfuse.json here or in a parent folder)
       --var <name=value> Set a var declared in the config; repeatable
       --profile <name>   AWS profile
-      --format <format>  With export: dotenv (the default), docker, json or shell
+      --override         Fetch variables that are already set too, and replace their values
+      --offline          With check, only check the config, without contacting AWS
+      --format <format>  With export: dotenv (the default), docker, github, json or shell
       --from <file>      With set, the .env file to store the values of
   -y, --yes              With set, don't ask for confirmation
 """
@@ -43,10 +45,12 @@ pub struct Args {
     pub update: bool = false
     pub set: bool = false
     pub check: bool = false
+    pub offline: bool = false
     pub export: bool = false
     pub format: Option<Format>
     pub init: bool = false
     pub yes: bool = false
+    pub override: bool = false
     /// The `.env` file for `set`.
     pub from: Option<str>
     /// What follows `set` or `init`.
@@ -61,6 +65,8 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
         i += 1
         if word == "--" { break }
         if word == "-y" || word == "--yes" { out.yes = true; continue }
+        if word == "--override" { out.override = true; continue }
+        if word == "--offline" { out.offline = true; continue }
         if (out.set || out.init) && !word.starts_with("-") { out.words.push(word); continue }
         if word == "set" { out.set = true; continue }
         if word == "check" { out.check = true; continue }
@@ -108,6 +114,8 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
     if out.set && out.from.is_none() && (out.words.is_empty() || out.words.len() > 2) { fail err("set needs a name and at most one value: envfuse set <NAME> [value]") }
     if out.init && out.words.len() > 1 { fail err("init takes at most one file: envfuse init [file]") }
     if out.yes && !out.set { fail err("--yes only works with set") }
+    if out.override && (out.set || out.init || out.schema || out.update || out.version) { fail err("--override only works with check, export or a command to run") }
+    if out.offline && !out.check { fail err("--offline only works with check") }
     if out.format.is_some() && !out.export { fail err("--format only works with export") }
     out
 }
@@ -125,23 +133,25 @@ priv fn find_config() -> str needs { std.sys.Fs } fails { Error } {
     }
 }
 
-/// The config with its vars resolved.
+/// The config, with what it extends, and its vars resolved.
 pub fn read_config(path: str, given: Map<str, str>) -> (Config, Map<str, Var>) needs { std.sys.Env, std.sys.Fs } fails { Error } {
-    let conf = Config.parse(std.sys.Fs.read_text(path) ?? fail err("cannot read it"))?
-    let vars = resolve_vars(conf.vars, given, parent_folder(path) ?? ".")?
+    let conf = load_config(path)?
+    let vars = resolve_vars(conf.vars, given)?
     (conf, vars)
 }
 
 /// Everything up to the `exec`: the variables to add.
 priv fn load(path: str, a: Args) -> Vec<(str, str)> needs { Host } fails { Error } {
     let conf = read_config(path, a.vars)?
-    let wants = plan(conf.0.env, conf.1)?
-    settle(wants, fetch(wants, a.profile, conf.0.regions, in_workflow())?)?
+    let wants = plan(conf.0.env, conf.1, a.override)?
+    let paths = plan_paths(conf.0.paths, conf.1)?
+    let got = fetch(mut wants, paths, mut conf.0.env, a.override, a.profile, conf.0.regions, in_workflow())?
+    settle(wants, got)?
 }
 
 priv fn run() -> u8 needs { Host, std.sys.ProcSys, std.sys.Signals } fails { Error } {
     let a = parse_args(std.os.args())?
-    if !a.update { suggest_update() }
+    if !a.update && !a.offline { suggest_update() }
     if a.help { std.sys.Stdio.write_out("$USAGE\n") ?? (); return 0 }
     if a.version || a.schema || a.update || a.check || a.export || a.init { if a.set || !a.command.is_empty() { fail err("only one command at a time") } }
     if a.version { std.sys.Stdio.write_out("envfuse $VERSION\n") ?? (); return 0 }
@@ -156,7 +166,7 @@ priv fn run() -> u8 needs { Host, std.sys.ProcSys, std.sys.Signals } fails { Err
     try {
         if given is .Some(d) { return set_from(path, a, d)? }
         if a.set { return set_env(path, a)? }
-        if a.check { check_env(path, a)?; return 0 }
+        if a.check { if a.offline { check_offline(path, a)? } else { check_env(path, a)? }; return 0 }
         if a.export { export_env(path, a)?; return 0 }
         added = load(path, a)?
     } catch { Error { msg } => fail err("$path: $msg") }

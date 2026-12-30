@@ -1,0 +1,69 @@
+/// `extends`: takes the vars, defaults and env of another config, which can extend one too.
+namespace envfuse
+
+/// The config at `path` with everything it inherits.
+pub fn load_config(path: str) -> Config needs { std.sys.Fs } fails { Error } {
+    let conf = Config.parse(std.sys.Fs.read_text(path) ?? fail err("cannot read it"))?
+    conf.locate(path, .None)
+    // Resolved, so that another spelling of a path or a link to it can't hide a cycle.
+    let seen: Vec<str> = [real_path(path)]
+    let at = path.clone()
+    while conf.extends.clone() is .Some(next) {
+        at = join_path(parent_folder(at) ?? ".", next)
+        let real = real_path(at)
+        if seen.contains(real) {
+            seen.push(real)
+            fail err("extends goes in a circle: ${std.text.join(seen, " -> ")}")
+        }
+        let from = seen[seen.len() - 1].clone()
+        let text = std.sys.Fs.read_text(at) ?? {
+            let why = "cannot read $real, which it extends"
+            fail err(if seen.len() == 1 { why } else { in_parent(from, why) })
+        }
+        let parent = try { Config.parse(text)? } catch { Error { msg } => fail err(in_parent(real, msg)) }
+        parent.locate(at, .Some(real.clone()))
+        conf = merge(parent, conf)
+        seen.push(real)
+    }
+    conf
+}
+
+/// The caller puts the path of the first config in front, so this says that the problem isn't there.
+priv fn in_parent(file: str, msg: str) -> str { "in $file, which it extends: $msg" }
+
+priv fn real_path(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path.clone() }
+
+/// Makes the config's `file` paths relative to the config at `path`. `parent` is what errors call it,
+/// if it's one that another extends.
+priv fn Config.locate(mut c: Config, path: str, parent: Option<str>) {
+    let dir = parent_folder(path) ?? "."
+    for i in 0..c.vars.len() {
+        c.vars[i].parent = parent.clone()
+        for j in 0..c.vars[i].from.len() {
+            if c.vars[i].from[j].clone() is .File(file) { c.vars[i].from[j] = .File(join_path(dir, file)) }
+        }
+    }
+    for i in 0..c.env.len() { c.env[i].parent = parent.clone() }
+    for i in 0..c.paths.len() { c.paths[i].parent = parent.clone() }
+}
+
+/// `child` wins. An entry it replaces keeps its place in the order, and nothing else of the parent's.
+/// What the result extends is whatever `parent` does.
+pub fn merge(parent: Config, child: Config) -> Config {
+    let out = parent.clone()
+    for v in child.vars {
+        let at = out.vars.len()
+        for i in 0..out.vars.len() { if out.vars[i].name == v.name { at = i } }
+        if at < out.vars.len() { out.vars[at] = v.clone() } else { out.vars.push(v.clone()) }
+    }
+    for e in child.env {
+        let at = out.env.len()
+        for i in 0..out.env.len() { if out.env[i].name == e.name { at = i } }
+        if at < out.env.len() { out.env[at] = e.clone() } else { out.env.push(e.clone()) }
+    }
+    // Last, as a later path wins over an earlier one.
+    for p in child.paths { out.paths.push(p.clone()) }
+    if child.regions.ssm.is_some() { out.regions.ssm = child.regions.ssm.clone() }
+    if child.regions.secrets.is_some() { out.regions.secrets = child.regions.secrets.clone() }
+    out
+}

@@ -76,7 +76,7 @@ To use `set` where there's no terminal, add `--yes`.
 
 ## What you can't set
 
-You can't set a variable that has no `from`, is pinned to a version or label, or uses an ARN.
+You can't set a variable that isn't in `env`, even if it comes from a path in `envFrom`, or one that has no `from`, is pinned to a version or label, or uses an ARN.
 
 ## Permissions
 
