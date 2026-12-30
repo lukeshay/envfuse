@@ -69,7 +69,7 @@ test "sources are parsed from their URI" {
 test "a secret's keys are read as text" {
     let text = "{\"s\":\"a\\nb\",\"n\":1.50,\"b\":false,\"o\":{\"x\":[1]},\"z\":null,\"e\":\"\"}"
     for want in [("s", "a\nb"), ("n", "1.50"), ("b", "false"), ("o", "{\"x\":[1]}"), ("e", "")] {
-        assert secret_field("x", text, want.0)? == .Some(want.1)
+        assert secret_field("x", text, want.0)? == .Some(want.1.clone())
     }
     for none in ["z", "nope"] { assert secret_field("x", text, none)?.is_none() }
     for bad in ["plain", "[1]", "\"s\"", ""] { assert (try secret_field("x", bad, "k")).is_err() }

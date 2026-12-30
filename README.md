@@ -80,7 +80,7 @@ Read the [documentation](https://lukeshay.github.io/envfuse) for more:
 
 ## Development
 
-You need [Blood](https://blood-lang.org) 0.0.23 and Clang 16 or newer.
+You need [Blood](https://blood-lang.org) 0.0.27 and Clang 16 or newer.
 
 ```sh
 blood pkg fetch

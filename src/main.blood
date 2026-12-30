@@ -156,7 +156,7 @@ priv fn run() -> u8 needs { Host, std.sys.ProcSys, std.sys.Signals } fails { Err
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.ProcSys, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, std.sys.ProcSys, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         try { run()? } catch { Error { msg } => { std.sys.Stdio.eprintln("envfuse: $msg"); 1 } }
     }
 }
