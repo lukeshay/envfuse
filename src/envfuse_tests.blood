@@ -105,18 +105,40 @@ test "check says where each variable comes from" {
 }
 
 test "exports are quoted for each format" {
-    assert format_env([("A", "x y"), ("B", "it's $$5")], .Shell)? == "export A='x y'\nexport B='it'\\''s $$5'\n"
-    assert format_env([("A", " \"x\" $$y #")], .Docker)? == "A= \"x\" $$y #\n"
-    assert format_env([("A", "a\n$$b\"\\n"), ("B", "it's")], .Dotenv)? == "A='a\n$$b\"\\n'\nB=\"it's\"\n"
-    assert format_env([("A-B", "a\n\"'\\")], .Json)? == "{\n  \"A-B\": \"a\\n\\\"'\\\\\"\n}\n"
+    provide { std.sys.Host } {
+        assert format_env([("A", "x y"), ("B", "it's $$5")], .Shell)? == "export A='x y'\nexport B='it'\\''s $$5'\n"
+        assert format_env([("A", " \"x\" $$y #")], .Docker)? == "A= \"x\" $$y #\n"
+        assert format_env([("A", "a\n$$b\"\\n"), ("B", "it's")], .Dotenv)? == "A='a\n$$b\"\\n'\nB=\"it's\"\n"
+        assert format_env([("A-B", "a\n\"'\\")], .Json)? == "{\n  \"A-B\": \"a\\n\\\"'\\\\\"\n}\n"
+    }
 }
 
 test "exports refuse what a format can't hold" {
-    for bad in ["it's $$5", "it's \"x\"", "it's\\", "a\\", "a\\\\b", "a\r\nb", "$${B}"] { assert (try format_env([("A", bad.clone())], .Dotenv)).is_err() }
-    for bad in ["a\nb", "a\rb"] { assert (try format_env([("A", bad.clone())], .Docker)).is_err() }
-    for f in [Format.Dotenv, Format.Docker, Format.Shell] {
-        for bad in ["A-B", "1A", "", "A;id", "A B"] { assert (try format_env([(bad.clone(), "x")], f)).is_err() }
-        assert (try format_env([("A", "a\0b")], f)).is_err()
+    provide { std.sys.Host } {
+        for bad in ["it's $$5", "it's \"x\"", "it's\\", "a\\", "a\\\\b", "a\r\nb", "$${B}"] { assert (try format_env([("A", bad.clone())], .Dotenv)).is_err() }
+        for bad in ["a\nb", "a\rb"] { assert (try format_env([("A", bad.clone())], .Docker)).is_err() }
+        for f in [Format.Dotenv, Format.Docker, Format.Github, Format.Shell] {
+            for bad in ["A-B", "1A", "", "A;id", "A B"] { assert (try format_env([(bad.clone(), "x")], f)).is_err() }
+            assert (try format_env([("A", "a\0b")], f)).is_err()
+        }
+    }
+}
+
+test "GitHub's format keeps a value's line breaks" {
+    assert github_block("A", "x", "END")? == "A<<END\nx\nEND\n"
+    assert github_block("A", "", "END")? == "A<<END\n\nEND\n"
+    assert github_block("A", "\na=b\n", "END")? == "A<<END\n\na=b\n\nEND\n"
+    assert github_block("GITHUB_TOKEN", "é%0A'\"", "END")? == "GITHUB_TOKEN<<END\né%0A'\"\nEND\n"
+}
+
+test "GitHub's format refuses what it can't set" {
+    for bad in ["NODE_OPTIONS", "node_options", "GITHUB_ACTION", "GITHUB_ENV", "GITHUB_WORKSPACE", "GITHUB_SHA", "RUNNER_ARCH", "RUNNER_TOOL_CACHE", "Runner_Os"] { assert (try github_block(bad, "x", "END")).is_err() }
+    for bad in ["a\r\nb", "a\rb", "a\r", "a\nEND\nPATH=/evil", "xENDx"] { assert (try github_block("A", bad, "END")).is_err() }
+}
+
+test "GitHub's delimiter is never the same twice" {
+    provide { std.sys.Host } {
+        assert github_delimiter()? != github_delimiter()?
     }
 }
 

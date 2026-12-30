@@ -24,7 +24,7 @@ description: Every envfuse command and option.
 | `-c`, `--config <path>` | Uses this config file. By default, envfuse looks for `envfuse.json` in the current folder, then each parent |
 | `--var <name=value>` | Sets a var that the config declares. Repeat it to set more |
 | `--profile <name>` | Uses this AWS profile, ignoring any AWS credentials in the environment |
-| `--format <format>` | With `export`, one of `dotenv` (the default), `docker`, `json` or `shell` |
+| `--format <format>` | With `export`, one of `dotenv` (the default), `docker`, `github`, `json` or `shell` |
 | `-y`, `--yes` | With `set`, skips the confirmation |
 
 ## Check your config

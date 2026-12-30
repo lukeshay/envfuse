@@ -25,7 +25,7 @@ Options:
   -c, --config <path>    Config file (default: envfuse.json here or in a parent folder)
       --var <name=value> Set a var declared in the config; repeatable
       --profile <name>   AWS profile
-      --format <format>  With export: dotenv (the default), docker, json or shell
+      --format <format>  With export: dotenv (the default), docker, github, json or shell
   -y, --yes              With set, don't ask for confirmation
 """
 

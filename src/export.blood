@@ -2,15 +2,16 @@
 namespace envfuse
 
 @derive(Copy, Eq)
-pub enum Format { Dotenv, Docker, Json, Shell }
+pub enum Format { Dotenv, Docker, Github, Json, Shell }
 
 pub fn Format.parse(word: str) -> Format fails { Error } {
     match word {
         "dotenv" => .Dotenv,
         "docker" => .Docker,
+        "github" => .Github,
         "json" => .Json,
         "shell" => .Shell,
-        _ => fail err("unknown format \"$word\" (supported: dotenv, docker, json, shell)"),
+        _ => fail err("unknown format \"$word\" (supported: dotenv, docker, github, json, shell)"),
     }
 }
 
@@ -28,7 +29,7 @@ pub fn export_env(path: str, a: Args) needs { Host } fails { Error } {
     std.sys.Stdio.write_out(format_env(sorted, a.format ?? .Dotenv)?) ?? fail err("cannot write the output")
 }
 
-pub fn format_env(values: Vec<(str, str)>, format: Format) -> str fails { Error } {
+pub fn format_env(values: Vec<(str, str)>, format: Format) -> str needs { std.sys.Random } fails { Error } {
     if format == .Json {
         let o = std.json.object()
         for v in values { o.push(v.0, json_str(v.1)) }
@@ -41,6 +42,7 @@ pub fn format_env(values: Vec<(str, str)>, format: Format) -> str fails { Error 
         if v.1.contains("\0") { fail err("the value of ${v.0} can't be an environment variable") }
         out.push(match format {
             .Shell => "export ${v.0}='${v.1.replace("'", "'\\''")}'\n",
+            .Github => github_block(v.0, v.1, github_delimiter()?)?,
             .Docker => "${v.0}=${docker_value(v.0, v.1)?}\n",
             _ => "${v.0}=${dotenv_value(v.0, v.1)?}\n",
         })
