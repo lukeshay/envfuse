@@ -528,6 +528,7 @@ def cli():
         r = go(bad, ["--", "true"])
         check(f"config: {name}", r.returncode == 1 and why in r.stderr, r)
     checking(go)
+    checking_offline(go)
     exporting(go)
     starting()
     masking(go)
@@ -553,6 +554,46 @@ def checking(go):
     for args in (["check", "--", "true"], ["check", "set", "A"]):
         r = go(conf, args)
         check(f"{' '.join(args)} is refused", r.returncode == 1 and "only one command at a time" in r.stderr, r)
+
+
+def checking_offline(go):
+    conf = {"vars": {"env": {"from": [{"env": "STAGE"}]}},
+            "env": {"P1": "ssm:///app/{env}/P1", "DB_PASS": "secretsmanager://app/{env}/db#password", "LEVEL": {"from": "ssm:///nope", "default": "hidden"},
+                    "MAYBE": {"from": "ssm:///nope", "optional": True}, "PLAIN": {"default": "hidden"}, "OFF": {"from": "ssm:///nope", "include": "{env == 'dev'}"}, "MINE": "vault:///nope"}}
+
+    def bare(args, conf=conf, **more):
+        """No credentials or region, and an AWS config that can't be read. Looking for credentials would reach the fake AWS."""
+        h = Home("[broken", files={"envfuse.json": ""})
+        with open(os.path.join(h.dir, "envfuse.json"), "w") as f:
+            f.write(conf if isinstance(conf, str) else json.dumps(conf))
+        env = {k: v for k, v in h.env({**IMDS, **more}).items() if k not in ("AWS_REGION", "AWS_DEFAULT_REGION")}
+        return subprocess.run([BIN, *args], cwd=h.dir, env=env, capture_output=True, text=True, timeout=60)
+
+    log.clear()
+    r = bare(["--var", "env=prod", "check", "--offline"], MINE="hidden")
+    check("check --offline needs no credentials or region", r.returncode == 0 and r.stderr == "" and r.stdout.splitlines() == [
+        "P1       not checked   ssm:///app/prod/P1", "DB_PASS  not checked   secretsmanager://app/prod/db#password", "LEVEL    not checked   ssm:///nope",
+        "MAYBE    not checked   ssm:///nope", "PLAIN    default", "OFF      not included", "MINE     already set"], r)
+    check("check --offline never contacts AWS", log == [], log)
+    r = bare(["--var", "env=prod", "check"], MINE="hidden")
+    check("check without --offline does need them", r.returncode == 1, r)
+    log.clear()
+    r = go(conf, ["--var", "env=dev", "check", "--offline"], env={"MINE": "hidden"})
+    check("nor when it has credentials", r.returncode == 0 and "OFF      not checked   ssm:///nope" in r.stdout and log == [], (r, log))
+    for name, bad, args, why in [
+        ("not JSON", "{", [], "not valid JSON"),
+        ("an unknown key", {"env": {"A": {"from": "ssm:///a", "optonal": True}}}, [], 'unknown key "optonal"'),
+        ("an unset var", {"vars": {"env": {}}, "env": {"A": "ssm:///{env}"}}, [], 'env.A: unknown var "env"'),
+        ("an undeclared --var", {"env": {}}, ["--var", "evn=dev"], "--var evn is not declared"),
+        ("a bad expression", {"env": {"A": {"default": "a", "include": "{1 == '1'}"}}}, [], "env.A: can't compare a number with a string"),
+        ("a bad address", {"env": {"A": "secretsmanager://a#"}}, [], "has no key after #"),
+        ("an unknown source", {"env": {"A": "vault:///a"}}, [], 'unknown source "vault"'),
+    ]:
+        r = bare([*args, "check", "--offline"], bad)
+        check(f"check --offline refuses {name}", r.returncode == 1 and r.stdout == "" and why in r.stderr and log == [], (r, log))
+    for args in (["--offline", "--", "true"], ["export", "--offline"], ["set", "P1", "v", "--offline"]):
+        r = go(conf, args)
+        check(f"{' '.join(args)} is refused", r.returncode == 1 and r.stdout == "" and "--offline only works with check" in r.stderr and log == [], (r, log))
 
 
 def exporting(go):
@@ -861,6 +902,8 @@ def notices(version):
     for name, env in [("CI", {"CI": "true"}), ("ENVFUSE_NO_UPDATE_CHECK", {"ENVFUSE_NO_UPDATE_CHECK": "1"})]:
         code, out, err = on_terminal(Home(), ["version"], env)
         check(f"{name} turns the check off", err == "" and log == [], (err, log))
+    code, out, err = on_terminal(Home(), ["check", "--offline"], {})
+    check("so does check --offline", (code, err) == (0, "") and log == [], (code, out, err, log))
 
 
 def updates():

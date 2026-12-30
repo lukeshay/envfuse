@@ -11,9 +11,23 @@ priv fn padded(text: str, width: u64) -> str {
     out
 }
 
-/// One line for each entry, in the config's order. Those not in `wants` were dropped by `plan`:
-/// `taken` has the ones that are already set, and the rest aren't included.
 pub fn report(entries: Vec<EnvEntry>, wants: Vec<Want>, taken: Vec<str>, got: Map<str, str>) -> str {
+    let words: Vec<str> = []
+    for w in wants { words.push(w.outcome(got).word()) }
+    table(entries, wants, words, taken)
+}
+
+/// Without asking a source, there's no telling if its value, the default or nothing would be used.
+pub fn report_offline(entries: Vec<EnvEntry>, wants: Vec<Want>, taken: Vec<str>) -> str {
+    let words: Vec<str> = []
+    for w in wants { words.push(if w.ref.is_some() { "not checked" } else { "default" }) }
+    table(entries, wants, words, taken)
+}
+
+/// One line for each entry, in the config's order. `words` has the result for each of `wants`. Entries
+/// not in `wants` were dropped by `plan`: `taken` has the ones that are already set, and the rest
+/// aren't included.
+priv fn table(entries: Vec<EnvEntry>, wants: Vec<Want>, words: Vec<str>, taken: Vec<str>) -> str {
     let width: u64 = 0
     for e in entries { if e.name.len() > width { width = e.name.len() } }
     let out = ""
@@ -22,7 +36,7 @@ pub fn report(entries: Vec<EnvEntry>, wants: Vec<Want>, taken: Vec<str>, got: Ma
         let word = if taken.contains(e.name) { "already set" } else { "not included" }
         let uri = ""
         if next < wants.len() && wants[next].env == e.name {
-            word = wants[next].outcome(got).word()
+            word = words[next].clone()
             if wants[next].ref is .Some(r) { uri = r.uri() }
             next += 1
         }
@@ -31,13 +45,25 @@ pub fn report(entries: Vec<EnvEntry>, wants: Vec<Want>, taken: Vec<str>, got: Ma
     out
 }
 
+priv fn names_taken(entries: Vec<EnvEntry>) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for e in entries { if std.sys.Env.var_non_empty(e.name).is_some() { out.push(e.name.clone()) } }
+    out
+}
+
 /// Fails if running a command would.
 pub fn check_env(path: str, a: Args) needs { Host } fails { Error } {
     let conf = read_config(path, a.vars)?
-    let taken: Vec<str> = []
-    for e in conf.0.env { if std.sys.Env.var_non_empty(e.name).is_some() { taken.push(e.name.clone()) } }
     let wants = plan(conf.0.env, conf.1)?
     let got = fetch(wants, a.profile, conf.0.regions, false)?
-    std.sys.Stdio.write_out(report(conf.0.env, wants, taken, got)) ?? ()
+    std.sys.Stdio.write_out(report(conf.0.env, wants, names_taken(conf.0.env), got)) ?? ()
     let _ = settle(wants, got)?
+}
+
+/// `check --offline`: fails if the config is wrong, whatever AWS has. It can't use the network, as it
+/// doesn't ask for it in `needs`.
+pub fn check_offline(path: str, a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let conf = read_config(path, a.vars)?
+    let wants = plan(conf.0.env, conf.1)?
+    std.sys.Stdio.write_out(report_offline(conf.0.env, wants, names_taken(conf.0.env))) ?? ()
 }

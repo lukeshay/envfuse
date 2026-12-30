@@ -9,6 +9,7 @@
 - A variable that's already set in the environment, and not empty, is left as it is and never fetched.
 - `envfuse set NAME` stores a value where the variable's `from` points. Pipe the value in or type it when asked, so that it isn't in the shell history. Add `--yes` where there's no terminal.
 - `envfuse check` shows where each variable comes from, without its value, and exits with 1 if one is missing.
+- `envfuse check --offline` only checks the config, without contacting AWS, so it needs no credentials or region. Use `--var` to check each environment, such as `envfuse --var env=prod check --offline`.
 - `envfuse export --format dotenv|docker|json|shell` prints the variables and their values, for tools that envfuse can't start. The output has secrets in it.
 - `envfuse init` creates an `envfuse.json` to start from. `envfuse init .env` fills it with the names in a `.env` file, but not the values.
 - In GitHub Actions, envfuse masks the secrets it loads by printing `::add-mask::` commands to stderr. Set `ENVFUSE_NO_MASK=1` for a step that captures stderr.
