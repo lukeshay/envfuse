@@ -2,12 +2,33 @@
 namespace envfuse
 
 /// The largest value: for SSM, in its advanced tier.
-priv fn Source.max_value(s: Source) -> u64 {
+fn Source.max_value(s: Source) -> u64 {
     match s { .Ssm => 8192, .Secrets => 65536 }
 }
 
-priv fn too_long(s: Source) -> str {
+fn too_long(s: Source) -> str {
     match s { .Ssm => "the value is over SSM's 8 KB limit", .Secrets => "the value is over Secrets Manager's 64 KB limit" }
+}
+
+/// A variable to store, and where.
+pub struct Item {
+    pub name: str
+    pub ref: Ref
+    pub value: str
+}
+
+/// One parameter or secret to write, once it's been looked up.
+pub struct Write {
+    /// Several if they're keys of the same secret.
+    pub items: Vec<Item>
+    pub area: str
+    /// For each item, what the write does to what's there now.
+    pub now: Vec<str>
+    /// The parameter's or secret's whole new value.
+    pub text: str
+    pub exists: bool
+    /// What SSM knows of an existing parameter.
+    pub kept: Option<Kept>
 }
 
 /// Gives the exit code.
@@ -22,58 +43,81 @@ pub fn set_env(path: str, a: Args) -> u8 needs { Host } fails { Error } {
     if value.is_empty() { fail err("the value is empty") }
     if value.len() > ref.source.max_value() { fail err(too_long(ref.source)) }
     let c = find_creds(aws)?
-    let version: Option<str> = match ref.source {
-        .Ssm => set_param(c, area, name, ref, value, a.yes)?,
-        .Secrets => set_secret(c, area, name, ref, value, a.yes)?,
+    let w = look_up(c, area, [Item { name: name.clone(), ref, value }])?
+    if !a.yes && !confirm(question(w))? {
+        std.sys.Stdio.eprintln("Nothing was set.")
+        return 1
     }
-    if version is .Some(v) {
-        std.sys.Stdio.write_out("Set $name (version $v)\n") ?? ()
-        return 0
-    }
-    std.sys.Stdio.eprintln("Nothing was set.")
-    1
+    let version = w.store(c)?
+    std.sys.Stdio.write_out("Set $name (version $version)\n") ?? ()
+    0
 }
 
-/// Gives the new version, or `.None` if the user says no.
-priv fn set_param(c: Creds, area: str, name: str, ref: Ref, value: str, yes: bool) -> Option<str> needs { Host } fails { Error } {
-    let old = ssm_describe(c, area, ref.name)?
-    let now = if old is .Some(k) { "replaces version ${k.version}" } else { "new" }
-    if !yes && !confirm(question(name, ref, area, now))? { return .None }
-    let version = ssm_put(c, area, ref.name, value, old)?
-    .Some("$version")
-}
-
-/// Gives the new version, or `.None` if the user says no. With a key, the secret's other keys stay.
-priv fn set_secret(c: Creds, area: str, name: str, ref: Ref, value: str, yes: bool) -> Option<str> needs { Host } fails { Error } {
-    let exists = secret_exists(c, area, ref.name)?
-    let text = value.clone()
-    let now = if exists { "replaces the current value" } else { "new" }
-    if ref.key is .Some(key) {
-        let old: Option<str> = if exists { secret_get(c, area, ref.name)? } else { .None }
-        let whole = old ?? "{}"
-        if exists && secret_field(ref.name, whole, key)?.is_none() { now = "adds a key to the secret" }
-        text = with_secret_field(ref.name, whole, key, value)?
-        if text.len() > Source.Secrets.max_value() { fail err("the secret would be over Secrets Manager's 64 KB limit") }
+/// Gets a write ready for `items`, which all go in the same parameter or secret.
+pub fn look_up(c: Creds, area: str, items: Vec<Item>) -> Write needs { Host } fails { Error } {
+    let ref = items[0].ref.clone()
+    let out = Write { items: items.clone(), area: area.clone(), now: [], text: items[0].value.clone(), exists: false, kept: .None }
+    if ref.source == .Ssm {
+        out.kept = ssm_describe(c, area, ref.name)?
+        let now = if out.kept is .Some(k) { "replaces version ${k.version}" } else { "new" }
+        for _ in items { out.now.push(now.clone()) }
+        return out
     }
-    if !yes && !confirm(question(name, ref, area, now))? { return .None }
-    .Some(secret_put(c, area, ref.name, text, value, exists)?)
+    out.exists = secret_exists(c, area, ref.name)?
+    let old = "{}"
+    if out.exists && ref.key.is_some() { old = secret_get(c, area, ref.name)? ?? "{}" }
+    if ref.key.is_some() { out.text = old.clone() }
+    for item in items {
+        let now = if out.exists { "replaces the current value" } else { "new" }
+        // The secret's other keys stay.
+        if item.ref.key is .Some(key) {
+            if out.exists && secret_field(ref.name, old, key)?.is_none() { now = "adds a key to the secret" }
+            out.text = with_secret_field(ref.name, out.text, key, item.value)?
+        }
+        out.now.push(now)
+    }
+    if out.text.len() > Source.Secrets.max_value() { fail err("the secret ${ref.name} would be over Secrets Manager's 64 KB limit") }
+    out
 }
 
-priv fn question(name: str, ref: Ref, area: str, now: str) -> str {
-    "Set $name?\n  ${ref.uri()}\n  $area, $now\n[y/N] "
+/// Gives the new version.
+pub fn Write.store(w: Write, c: Creds) -> str needs { Host } fails { Error } {
+    let name: str = w.items[0].ref.name.clone()
+    if w.items[0].ref.source == .Ssm { return "${ssm_put(c, w.area, name, w.text, w.kept)?}" }
+    let values: Vec<str> = []
+    for item in w.items { values.push(item.value.clone()) }
+    secret_put(c, w.area, name, w.text, values, w.exists)?
+}
+
+priv fn question(w: Write) -> str {
+    "Set ${w.items[0].name}?\n  ${w.items[0].ref.uri()}\n  ${w.area}, ${w.now[0]}\n[y/N] "
+}
+
+/// Where a value can be stored, or why it can't be.
+pub enum Target {
+    At { ref: Ref }
+    Nowhere { why: str }
 }
 
 /// Where `name`'s value is kept. `include` and `optional` don't matter here.
 pub fn target(entries: Vec<EnvEntry>, name: str, vars: Map<str, Var>) -> Ref fails { Error } {
+    match find_target(entries, name, vars)? {
+        .At(ref) => ref.clone(),
+        .Nowhere(why) => fail err(why),
+    }
+}
+
+/// Only fails if the config has a mistake.
+pub fn find_target(entries: Vec<EnvEntry>, name: str, vars: Map<str, Var>) -> Target fails { Error } {
     for e in entries {
         if e.name != name { continue }
-        let from = e.from.clone() ?? fail err("env.$name has no from, so there's nowhere to set it")
+        let from = e.from.clone() ?? return .Nowhere("env.$name has no from, so there's nowhere to set it")
         let r = try { parse_ref(render(from, vars)?)? } catch { Error { msg } => fail err("env.$name: $msg") }
-        if r.name.starts_with("arn:") { fail err("env.$name uses an ARN, so it can't be set") }
-        if r.source == .Ssm && r.name.contains(":") { fail err("env.$name is pinned to a version or label (ssm://${r.name}), so it can't be set") }
-        return r
+        if r.name.starts_with("arn:") { return .Nowhere("env.$name uses an ARN, so it can't be set") }
+        if r.source == .Ssm && r.name.contains(":") { return .Nowhere("env.$name is pinned to a version or label (ssm://${r.name}), so it can't be set") }
+        return .At(r)
     }
-    fail err("$name is not in env")
+    .Nowhere("$name is not in env")
 }
 
 /// From stdin when it's piped, without the line break that `echo` adds. Otherwise asks, without echo.
@@ -99,7 +143,7 @@ pub fn without_line_break(text: str) -> str {
 }
 
 /// Asks at the terminal, even when stdin was piped.
-priv fn confirm(question: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+fn confirm(question: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
     let line = std.bytes.Bytes.with_capacity(256)
     try {
         if std.sys.Stdio.is_tty(0) {

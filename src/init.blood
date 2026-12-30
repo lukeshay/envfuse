@@ -5,10 +5,12 @@ namespace envfuse
 pub fn init(a: Args) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
     let path = a.config ?? CONFIG_NAME
     let names: Vec<str> = []
+    let next = "envfuse set <NAME>"
     if a.words.len() == 1 {
         let file: str = a.words[0].clone()
         names = dotenv_names(std.sys.Fs.read_text(file) ?? fail err("cannot read $file"))
         if names.is_empty() { fail err("$file has no variables") }
+        next = "envfuse set --from $file"
     }
     let here = std.sys.Fs.resolve(".") ?? fail err("cannot read the current folder")
     let folder = (try std.path.file_name_in(std.path.host_flavor(), here)).ok() ?? ""
@@ -20,7 +22,7 @@ pub fn init(a: Args) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
     let wrote = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
     std.sys.Fs.close_quiet(move fd)
     if wrote.is_err() { fail err("cannot write $path") }
-    std.sys.Stdio.write_out("Created $path. Change where each value comes from, then store the secrets with `envfuse set <NAME>`.\n") ?? ()
+    std.sys.Stdio.write_out("Created $path. Change where each value comes from, then store the secrets with `$next`.\n") ?? ()
 }
 
 /// `folder` as part of a parameter's name, which can only have some characters.
@@ -69,13 +71,9 @@ pub fn dotenv_names(text: str) -> Vec<str> {
             if closes(raw, 0, open) { open = "" }
             continue
         }
-        let line = raw.trim()
-        if line.starts_with("export ") { line = line[7..].trim() }
-        let at = (try line.find("=")).ok() ?? continue
-        let name = line[0..at].trim()
-        if !is_var_name(name) { continue }
+        let name = dotenv_name(raw) ?? continue
         if !out.contains(name) { out.push(name.clone()) }
-        let value = line[at + 1..].trim()
+        let value = raw[(raw.find("=") ?? continue) + 1..].trim()
         for quote in ["'", "\"", "`"] { if value.starts_with(quote) && !closes(value, 1, quote) { open = quote.clone() } }
     }
     out

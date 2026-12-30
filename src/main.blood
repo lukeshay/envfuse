@@ -4,6 +4,7 @@ namespace envfuse
 const USAGE: str = """
 Usage: envfuse [options] -- <command> [args...]
        envfuse [options] set <NAME> [value]
+       envfuse [options] set --from <file>
        envfuse [options] check
        envfuse [options] export [--format <format>]
        envfuse init [file]
@@ -13,6 +14,7 @@ Loads the variables in envfuse.json, then runs the command with them.
 
 Commands:
   set <NAME> [value]     Store a value where NAME's "from" points; reads stdin or asks if it's left out
+  set --from <file>      Store every value in a .env file where its "from" points
   check                  Show where each variable comes from, without its value; fails if one is missing
   export                 Print the variables and their values
   init [file]            Create envfuse.json, with the names in a .env file if you give one
@@ -26,6 +28,7 @@ Options:
       --var <name=value> Set a var declared in the config; repeatable
       --profile <name>   AWS profile
       --format <format>  With export: dotenv (the default), docker, json or shell
+      --from <file>      With set, the .env file to store the values of
   -y, --yes              With set, don't ask for confirmation
 """
 
@@ -44,12 +47,14 @@ pub struct Args {
     pub format: Option<Format>
     pub init: bool = false
     pub yes: bool = false
+    /// The `.env` file for `set`.
+    pub from: Option<str>
     /// What follows `set` or `init`.
     pub words: Vec<str> = []
 }
 
 pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
-    let out = Args { config: .None, profile: .None, vars: Map.new(), command: [], format: .None }
+    let out = Args { config: .None, profile: .None, vars: Map.new(), command: [], format: .None, from: .None }
     let i: u64 = 0
     while i < argv.len() {
         let word: str = argv[i].clone()
@@ -74,7 +79,7 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
                 value = .Some(word[at + 1..].clone())
             }
         }
-        if flag != "-c" && flag != "--config" && flag != "--var" && flag != "--profile" && flag != "--format" { fail err("unknown option $flag") }
+        if flag != "-c" && flag != "--config" && flag != "--var" && flag != "--profile" && flag != "--format" && flag != "--from" { fail err("unknown option $flag") }
         if value.is_none() {
             if i >= argv.len() { fail err("$flag needs a value") }
             value = .Some(argv[i].clone())
@@ -86,6 +91,8 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
             out.vars.insert(v[0..at].clone(), v[at + 1..].clone())
         } else if flag == "--format" {
             out.format = .Some(Format.parse(v)?)
+        } else if flag == "--from" {
+            out.from = .Some(v)
         } else if flag == "--profile" {
             out.profile = .Some(v)
         } else {
@@ -96,7 +103,9 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
         if out.set { out.words.push(argv[i].clone()) } else { out.command.push(argv[i].clone()) }
         i += 1
     }
-    if out.set && (out.words.is_empty() || out.words.len() > 2) { fail err("set needs a name and at most one value: envfuse set <NAME> [value]") }
+    if out.from.is_some() && !out.set { fail err("--from only works with set") }
+    if out.from.is_some() && !out.words.is_empty() { fail err("set takes a name or --from, not both") }
+    if out.set && out.from.is_none() && (out.words.is_empty() || out.words.len() > 2) { fail err("set needs a name and at most one value: envfuse set <NAME> [value]") }
     if out.init && out.words.len() > 1 { fail err("init takes at most one file: envfuse init [file]") }
     if out.yes && !out.set { fail err("--yes only works with set") }
     if out.format.is_some() && !out.export { fail err("--format only works with export") }
@@ -140,9 +149,12 @@ priv fn run() -> u8 needs { Host, std.sys.ProcSys, std.sys.Signals } fails { Err
     if a.update { update()?; return 0 }
     if a.init { init(a)?; return 0 }
     if !a.set && !a.export && !a.check && a.command.is_empty() { fail err("no command given; see envfuse --help") }
+    let given: Option<Dotenv> = .None
+    if a.from is .Some(file) { given = .Some(read_dotenv(file)?) }
     let path = a.config.clone() ?? find_config()?
     let added: Vec<(str, str)> = []
     try {
+        if given is .Some(d) { return set_from(path, a, d)? }
         if a.set { return set_env(path, a)? }
         if a.check { check_env(path, a)?; return 0 }
         if a.export { export_env(path, a)?; return 0 }
