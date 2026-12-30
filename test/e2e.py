@@ -27,6 +27,11 @@ PARAMS = {f"/app/dev/P{i}": f"value-{i}" for i in range(25)}
 PARAMS |= {"/app/dev/DATABASE_URL": "db", "shared-api-key": "shared", "/app/dev/SIGNING_KEY": "sign", "/app/dev/DEBUG_TOKEN": "dbg"}
 PARAMS["/app/dev/PLAIN"] = "plain-value"
 PARAMS["/app/dev/TRICKY"] = "line1\nline2\t\"q\" $HOME é = {x}"
+# For envFrom, with more in the levels above and below /many/dev.
+PARAMS |= {f"/many/dev/M{i}": f"many-{i}" for i in range(23)} | {"/many/TOO_HIGH": "no", "/many/dev/deep/TOO_LOW": "no", "/many/developer/OTHER": "no"}
+PARAMS |= {"/one/A": "one-a", "/one/B": "one-b", "/one/PLAIN": "one-plain", "/one/LIST": "one,list", "/two/B": "two-b", "/two/C": "two-c", "/odd/api-key": "odd"}
+PARAMS["/shared/dev/REGION_NAME"] = "home"
+PLAIN_TYPES = {"/one/PLAIN": "String", "/one/LIST": "StringList"}
 # What DescribeParameters knows of the parameters that `set` updates.
 KEPT = {
     "/app/dev/CUSTOM": {"Type": "SecureString", "KeyId": "alias/mine", "DataType": "text", "Tier": "Advanced", "Version": 7},
@@ -160,6 +165,24 @@ class Fake(BaseHTTPRequestHandler):
                     found.append(p)
             got = known | {p["Name"] + p.get("Selector", "") for p in found}
             return self.reply(200, {"Parameters": found[::-1], "InvalidParameters": [n for n in asked["Names"] if n not in got]})
+        if self.headers.get("X-Amz-Target") == "AmazonSSM.GetParametersByPath":
+            key, asked = self.signer(raw, "ssm"), json.loads(body)
+            path, token = asked.get("Path", ""), asked.pop("NextToken", None)
+            log.append(f"path:{path}:{self.headers['Authorization'].split('/')[2]}")
+            if asked != {"Path": path, "Recursive": False, "WithDecryption": True, "MaxResults": 10} or not re.fullmatch("(/[^/*]+)+", path):
+                problems.append(f"bad GetParametersByPath input {asked}")
+            if flaky.get("ssm", 0) > 0:
+                flaky["ssm"] -= 1
+                return self.reply(400, {"__type": "ThrottlingException", "message": "Rate exceeded"})
+            if key == "DENIED":
+                return self.reply(400, {"__type": "AccessDeniedException", "Message": "User is not authorized"})
+            found = [n for n in PARAMS if n.startswith(path + "/") and "/" not in n[len(path) + 1:]]
+            # Like the real one, which can give an empty page before the ones with the answer.
+            if token is None:
+                return self.reply(200, {"Parameters": [], "NextToken": '0"'})
+            at = int(token.rstrip('"'))
+            page = [{"Name": n, "Value": PARAMS[n], "Type": PLAIN_TYPES.get(n, "SecureString"), "Version": 1} for n in found[at:at + 10]]
+            return self.reply(200, {"Parameters": page, **({"NextToken": f'{at + 10}"'} if at + 10 < len(found) else {})})
         if self.headers.get("X-Amz-Target") == "AmazonSSM.DescribeParameters":
             key, asked = self.signer(raw, "ssm"), json.loads(body)
             if key == "DENIED":
@@ -311,7 +334,7 @@ class Home:
 
 
 def run(home, args, env=None, **kw):
-    return subprocess.run([BIN, *args], cwd=home.dir, env=home.env(env or {}), capture_output=True, text=True, timeout=60, **kw)
+    return subprocess.run([BIN, *args], cwd=home.dir, env=home.env(env or {}), capture_output=True, timeout=60, **{"text": True, **kw})
 
 
 failed = 0
@@ -527,16 +550,89 @@ def cli():
     ]:
         r = go(bad, ["--", "true"])
         check(f"config: {name}", r.returncode == 1 and why in r.stderr, r)
+    paths(go)
     checking(go)
     checking_offline(go)
     exporting(go)
+    overriding(go)
+    exporting_to_github(go)
     starting()
     masking(go)
     secrets(go)
     schema(go)
+    extending()
     h = Home(files={"sub/deep/x": ""})
     r = subprocess.run([BIN, "--", "printenv", "WHO"], cwd=os.path.join(h.dir, "sub/deep"), env=h.env(ENV), capture_output=True, text=True)
     check("config is found in a parent folder", r.stdout == "ENV\n", r)
+
+
+def paths(go):
+    dump = ["--", sys.executable, "-c", "import os, json; print(json.dumps(dict(os.environ)))"]
+
+    def got(r, *names):
+        env = json.loads(r.stdout or "{}")
+        return {k: env[k] for k in names if k in env}
+
+    names = [f"M{i}" for i in range(23)]
+    conf = {"vars": {"env": {}}, "defaults": {"ssm": {"region": "eu-west-1"}}, "envFrom": ["ssm:///many/{env}/*"], "env": {}}
+    log.clear()
+    r = go(conf, ["--var", "env=dev", *dump], env={"AWS_REGION": ""})
+    check("a path loads what's directly under it, across pages", got(r, *names, "TOO_HIGH", "TOO_LOW", "OTHER", "deep") == {f"M{i}": f"many-{i}" for i in range(23)}, r)
+    check("each page is one call, in SSM's region", log == ["path:/many/dev:eu-west-1"] * 4, log)
+    two = {"envFrom": ["ssm:///one/*", {"from": "ssm:///two/*"}], "env": {}}
+    r = go(two, dump, env={"C": "mine", "A": ""})
+    check("a later path wins over an earlier one, and the environment over both", got(r, "A", "B", "C") == {"A": "one-a", "B": "two-b", "C": "mine"}, r)
+    r = go({**two, "env": {"A": {"default": "x", "include": False}, "B": "ssm:///app/dev/P1", "D": "ssm:///one/A"}}, dump)
+    check("env wins over a path, and can leave a variable out", got(r, "A", "B", "C", "D") == {"B": "value-1", "C": "two-c", "D": "one-a"}, r)
+    r = go({**two, "env": {"C": {"from": "ssm:///nope", "optional": True}}}, dump)
+    check("env wins even if it finds nothing", "C" not in got(r, "C") and r.returncode == 0, r)
+    log.clear()
+    r = go({"envFrom": [{"from": "ssm:///one/*", "include": False}, {"from": "{unset}", "include": "{1 > 2}"}], "env": {}}, dump)
+    check("paths not included aren't listed", r.returncode == 0 and log == [] and got(r, "A") == {}, (r, log))
+    r = go({"envFrom": ["ssm:///none/*"], "env": {"X": "ssm:///nope"}}, dump)
+    check("an empty path is an error, along with other missing values", r.returncode == 1 and r.stdout == "" and "envFrom[0] (ssm:///none/*)" in r.stderr and "X (ssm:///nope)" in r.stderr, r)
+    r = go({"envFrom": [{"from": "ssm:///none/*", "optional": "{true}"}, "ssm:///two/*"], "env": {}}, dump)
+    check("unless it's optional", r.returncode == 0 and got(r, "C") == {"C": "two-c"}, r)
+    flaky["ssm"] = 2
+    r = go(two, dump)
+    check("throttled paths are retried", got(r, "C") == {"C": "two-c"}, r)
+    denied = {"AWS_ACCESS_KEY_ID": "DENIED", "AWS_SECRET_ACCESS_KEY": "secret-DENIED"}
+    r = go({"envFrom": [{"from": "ssm:///one/*", "optional": True}], "env": {}}, dump, env=denied)
+    check("denied access to a path is an error, even if optional", r.returncode == 1 and "GetParametersByPath failed (credentials from env): AccessDeniedException" in r.stderr and "secret-DENIED" not in r.stderr, r)
+
+    conf = {"envFrom": ["ssm:///one/*", "ssm:///two/*", {"from": "ssm:///none/*", "optional": True}], "env": {"P1": "ssm:///app/dev/P1", "A": {"default": "x", "include": False}}}
+    r = go(conf, ["check"], env={"C": "mine"})
+    lines = [l.split(maxsplit=1) for l in r.stdout.splitlines()]
+    check("check lists what came from a path after env", r.returncode == 0 and lines[:2] == [["P1", "found         ssm:///app/dev/P1"], ["A", "not included"]] and sorted(lines[2:]) == [
+        ["B", "found         ssm:///two/B"], ["C", "already set"], ["LIST", "found         ssm:///one/LIST"], ["PLAIN", "found         ssm:///one/PLAIN"], ["envFrom[2]", "skipped       ssm:///none/*"]], r)
+    check("check shows no values from a path", not any(v in r.stdout + r.stderr for v in ("one-", "two-", "one,list", "mine")), r)
+    r = go({"envFrom": ["ssm:///none/*"], "env": {}}, ["check"])
+    check("check fails if a path is empty", r.returncode == 1 and r.stdout == "envFrom[0]  missing       ssm:///none/*\n" and "envFrom[0] (ssm:///none/*)" in r.stderr, r)
+    r = go(conf, ["export", "--format", "json"], env={"C": "mine", "A": "mine"})
+    check("export includes paths, and what's already set", r.returncode == 0 and list(json.loads(r.stdout or "{}").items())[0] == ("P1", "value-1")
+          and json.loads(r.stdout) == {"P1": "value-1", "B": "two-b", "C": "mine", "LIST": "one,list", "PLAIN": "one-plain"}, r)
+    r = go({"envFrom": ["ssm:///odd/*"], "env": {}}, ["export"])
+    check("export names a parameter that isn't a plain name", r.returncode == 1 and "api-key can't be exported" in r.stderr and r.stdout == "", r)
+    r = go(conf, dump, env={"C": "mine", "GITHUB_ACTIONS": "true"})
+    check("only secrets that were used are masked", r.returncode == 0 and sorted(r.stderr.splitlines()) == ["::add-mask::two-b", "::add-mask::value-1"], r)
+    r = go(conf, ["--override", *dump], env={"C": "mine", "A": "mine", "PLAIN": "mine"})
+    check("--override covers what came from a path", got(r, "A", "C", "PLAIN") == {"A": "mine", "C": "two-c", "PLAIN": "one-plain"}, r)
+    r = go(conf, ["--override", "export", "--format", "json"], env={"C": "mine"})
+    check("and export --override does too", json.loads(r.stdout or "{}").get("C") == "two-c", r)
+    r = go(conf, ["--override", "check"], env={"C": "mine"})
+    check("and check --override", re.search(r"^C +found +ssm:///two/C$", r.stdout, re.M), r)
+    log.clear()
+    r = go(conf, ["check", "--offline"], env={"C": "mine"})
+    check("check --offline lists the paths, without contacting AWS", r.returncode == 0 and log == [] and [l.split() for l in r.stdout.splitlines()][2:] == [
+        [f"envFrom[{i}]", "not", "checked", f"ssm:///{p}/*"] for i, p in enumerate(("one", "two", "none"))], (r, log))
+    r = go({"envFrom": ["ssm:///*"], "env": {}}, ["check", "--offline"])
+    check("and checks them", r.returncode == 1 and "envFrom[0]: " in r.stderr, r)
+    r = go(conf, ["set", "B", "v", "-y"])
+    check("set only takes names in env", r.returncode == 1 and "B is not in env" in r.stderr, r)
+    r = go({"env": {"A": "ssm:///one/*"}}, ["--", "true"])
+    check("a * in env points to envFrom", r.returncode == 1 and "env.A: " in r.stderr and "envFrom" in r.stderr, r)
+    r = go({"vars": {"env": {}}, "envFrom": ["ssm:///{env}/*"], "env": {}}, ["--var", "env=", "--", "true"])
+    check("an empty var can't turn a path into the root", r.returncode == 1 and "envFrom[0]: " in r.stderr and problems == [], r)
 
 
 def checking(go):
@@ -580,6 +676,8 @@ def checking_offline(go):
     log.clear()
     r = go(conf, ["--var", "env=dev", "check", "--offline"], env={"MINE": "hidden"})
     check("nor when it has credentials", r.returncode == 0 and "OFF      not checked   ssm:///nope" in r.stdout and log == [], (r, log))
+    r = bare(["--override", "--var", "env=prod", "check", "--offline"], {"env": {"A": "ssm:///a", "B": {"from": "ssm:///b", "include": False}}, "vars": {"env": {}}}, A="hidden", B="hidden")
+    check("check --offline --override covers what's already set", r.returncode == 0 and r.stdout == "A  not checked   ssm:///a\nB  not included\n" and log == [], r)
     for name, bad, args, why in [
         ("not JSON", "{", [], "not valid JSON"),
         ("an unknown key", {"env": {"A": {"from": "ssm:///a", "optonal": True}}}, [], 'unknown key "optonal"'),
@@ -618,6 +716,79 @@ def exporting(go):
     check("docker values aren't quoted", r.stdout == f"MINE=mine\nP1=value-1\nTRICKY=a b\nDB_PASS={want['DB_PASS']}\n", r)
     r = go(conf, ["export"])
     check("export fails if a value is missing", r.returncode == 1 and r.stdout == "" and "MINE (ssm:///nope)" in r.stderr, r)
+
+
+def overriding(go):
+    s = {"from": "ssm:///nope"}
+    conf = {"env": {"P1": "ssm:///app/dev/P1", "TOKEN": "secretsmanager://app/dev/token", "LEVEL": {**s, "default": "info"}, "PORT": {"default": 1},
+                    "KEPT": {**s, "optional": True}, "NONE": {**s, "optional": True}, "OFF": {"from": "ssm:///app/dev/P1", "include": False}}}
+    # Windows ignores the case of a name, so the value to replace may be under another spelling.
+    mine = {"p1" if WINDOWS else "P1": "mine", **{k: "mine" for k in ("TOKEN", "LEVEL", "PORT", "KEPT", "OFF")}}
+    want = {"P1": "value-1", "TOKEN": "plain-token", "LEVEL": "info", "PORT": "1", "KEPT": "mine"}
+    dump = ["--", sys.executable, "-c", "import os, json; print(json.dumps({k: os.environ.get(k) for k in " + repr([*conf["env"]]) + "}))"]
+    log.clear()
+    r = go({"env": {k: v for k, v in conf["env"].items() if k != "NONE"}}, dump, env=mine)
+    check("without --override, nothing already set is fetched", json.loads(r.stdout or "{}") == {**{k: "mine" for k in conf["env"]}, "NONE": None} and log == [], (r, log))
+    r = go(conf, ["--override", *dump], env=mine)
+    check("--override replaces what's already set", json.loads(r.stdout or "{}") == {**want, "NONE": None, "OFF": "mine"}, r)
+    if not WINDOWS:
+        r = go(conf, ["--override", "--", "sh", "-c", "env | grep -c ^P1="], env=mine)
+        check("a replaced variable is only there once", r.stdout == "1\n", r)
+    r = go(conf, ["export", "--override", "--format", "json"], env=mine)
+    check("export --override prints the config's values", list(json.loads(r.stdout or "{}").items()) == list(want.items()), r)
+    r = go(conf, ["--override", "check"], env=mine)
+    check("check --override looks everything up", r.returncode == 0 and [l.split(maxsplit=1) for l in r.stdout.splitlines()] == [
+        ["P1", "found         ssm:///app/dev/P1"], ["TOKEN", "found         secretsmanager://app/dev/token"], ["LEVEL", "default       ssm:///nope"], ["PORT", "default"],
+        ["KEPT", "already set   ssm:///nope"], ["NONE", "skipped       ssm:///nope"], ["OFF", "not included"]], r)
+    check("check --override never shows a value", not any(v in r.stdout + r.stderr for v in ("mine", "value-1", "plain-token")), r)
+    r = go(conf, ["--override", "--", "true"], env={**mine, "GITHUB_ACTIONS": "true"})
+    check("--override masks only what it fetched", r.returncode == 0 and r.stderr.splitlines() == ["::add-mask::value-1", "::add-mask::plain-token"], r)
+    for args in (["--", "true"], ["check"], ["export"]):
+        r = go({"env": {"A": s}}, ["--override", *args], env={"A": "hunter2"})
+        check(f"--override {args[0]} fails if a required value is missing", r.returncode == 1 and "A (ssm:///nope)" in r.stderr and "hunter2" not in r.stdout + r.stderr, r)
+    r = go({"vars": {"env": {"from": [{"env": "STAGE"}]}}, "env": {"STAGE": {"default": "new"}, "A": {"default": "{env}"}}}, ["--override", "export"], env={"STAGE": "old"})
+    check("--override doesn't change vars", r.stdout == "STAGE='new'\nA='old'\n", r)
+    for args in (["set", "P1", "x"], ["init"], ["schema"], ["update"], ["version"]):
+        r = go(conf, ["--override", *args])
+        check(f"--override {args[0]} is refused", r.returncode == 1 and r.stdout == "" and "--override only works with" in r.stderr, r)
+
+
+def read_github_env(data):
+    """Reads the file that $GITHUB_ENV names, as GitHub documents it: NAME=value, or NAME<<DELIMITER,
+    lines, DELIMITER. Splits on \\n alone, so that a stray \\r shows up."""
+    out, lines = {}, iter(data.decode().split("\n"))
+    for line in lines:
+        name, mark, end = line.partition("<<")
+        if mark and "=" not in name:
+            value = []
+            while (part := next(lines)) != end:
+                value.append(part)
+            out[name] = "\n".join(value)
+        elif line:
+            name, _, out[name] = line.partition("=")
+    return out
+
+
+def exporting_to_github(go):
+    tricky = {"PLAIN": "x", "EMPTY": "", "LINES": "a\nb", "ENDS": "a\n", "ENDS_TWICE": "a\n\n", "STARTS": "\n\na", "ONLY": "\n", "SPACES": " \ta ", "PERCENT": "100%0A%25 %",
+              "QUOTES": "it's \"$HOME\" `id` \\", "UNICODE": "é 日本 \U0001f511 \u2028x", "INJECT": "x\nEVIL=1\nEVIL<<EOF\n1\nEOF", "GITHUB_TOKEN": "t"}
+    github = ["export", "--format", "github"]
+    conf = {"env": {"MINE": "ssm:///nope", "TRICKY": "ssm:///app/dev/TRICKY", "TLS_KEY": "secretsmanager://app/dev/tls-key", **{k: {"default": v} for k, v in tricky.items()}}}
+    want = {"MINE": "mine", "TRICKY": PARAMS["/app/dev/TRICKY"], "TLS_KEY": SECRETS["app/dev/tls-key"], **tricky}
+    # In bytes, as text mode would hide a \\r.
+    r = go(conf, github, env={"MINE": "mine"}, text=False)
+    got = read_github_env(b"OLD=1\n" + r.stdout) if r.returncode == 0 else {}
+    check("GitHub reads the export back", list(got.items()) == [("OLD", "1"), *want.items()], r)
+    check("the export for GitHub has no carriage returns", r.returncode == 0 and b"\r" not in r.stdout, r)
+    again = go(conf, github, env={"MINE": "mine"}, text=False)
+    ends = [set(re.findall(rb"<<(envfuse_[0-9a-f-]{36})\n", x.stdout)) for x in (r, again)]
+    check("each variable has its own delimiter, new on each run", [len(e) for e in ends] == [len(want)] * 2 and not ends[0] & ends[1], ends)
+    r = go({"env": {"TOKEN": "secretsmanager://app/dev/token"}}, github, env={"GITHUB_ACTIONS": "true"})
+    check("the export for GitHub masks, but not in the file", r.stderr == "::add-mask::plain-token\n" and "::add-mask::" not in r.stdout and "plain-token" in r.stdout, r)
+    for name, value, why in [("NODE_OPTIONS", "hunter2", "GitHub doesn't let a step set NODE_OPTIONS"), ("GITHUB_SHA", "hunter2", "GITHUB_SHA can't be exported"),
+                             ("RUNNER_OS", "hunter2", "RUNNER_OS can't be exported"), ("A-B", "hunter2", "A-B can't be exported"), ("CRLF", "hunter2\r\nx", "the value of CRLF has a carriage return")]:
+        r = go({"env": {"FIRST": {"default": "x"}, name: {"default": value}}}, github)
+        check(f"the export for GitHub refuses {name}, and prints nothing", r.returncode == 1 and r.stdout == "" and why in r.stderr and "hunter2" not in r.stderr, r)
 
 
 def starting():
@@ -699,6 +870,83 @@ def secrets(go):
         check(f"{name} is an error, even if optional", r.returncode == 1 and why in r.stderr and "plain-token" not in r.stderr, r)
 
 
+def extending():
+    root = {"vars": {"env": {"from": [{"file": ".environment"}, {"value": "nope"}]}, "n": {"type": "number", "from": [{"value": 1}]}},
+            "defaults": {"ssm": {"region": "eu-west-1"}, "secretsmanager": {"region": "eu-west-1"}},
+            "env": {"P1": "ssm:///app/{env}/P1", "P2": "ssm:///app/{env}/P2", "TOKEN": "secretsmanager://app/dev/token", "NEW": "ssm:///app/{env}/NEW"}}
+    app = {"extends": "../../envfuse.json", "defaults": {"ssm": {"region": "us-east-1"}},
+           "env": {"PORT": {"default": 3000}, "P2": {"default": "mine"}, "NEW": {"default": "", "include": False}}}
+
+    def go(files, args, folder="apps/web", env=None, h=None):
+        h = h or Home(files={k: v if isinstance(v, str) else json.dumps(v) for k, v in files.items()})
+        if "envfuse.json" in files:
+            with open(os.path.join(h.dir, "envfuse.json"), "w") as f:
+                f.write(files["envfuse.json"] if isinstance(files["envfuse.json"], str) else json.dumps(files["envfuse.json"]))
+        os.makedirs(os.path.join(h.dir, folder), exist_ok=True)
+        return subprocess.run([BIN, *args], cwd=os.path.join(h.dir, folder), env=h.env({**ENV, "AWS_REGION": "", **(env or {})}), capture_output=True, text=True, timeout=60)
+
+    # The child's folder has the same file, which must not be the one that's read.
+    tree = {"envfuse.json": root, ".environment": "dev", "apps/web/.environment": "prod", "apps/web/envfuse.json": app}
+    as_json = ["export", "--format", "json"]
+    log.clear()
+    r = go(tree, as_json)
+    check("a config inherits from its parent, in order", r.returncode == 0 and list(json.loads(r.stdout or "{}").items()) == [("P1", "value-1"), ("P2", "mine"), ("TOKEN", "plain-token"), ("PORT", "3000")], r)
+    check("each source's region is inherited separately", log == ["ssm:1", "GetSecretValue:app/dev/token:eu-west-1"], log)
+    r = go(tree, ["--", sys.executable, "-c", "import os; print(os.environ['P1'], os.environ['PORT'], 'NEW' in os.environ)"])
+    check("a command runs with what's inherited", r.stdout == "value-1 3000 False\n", r)
+    r = go(tree, as_json, folder="apps/web/src/deep")
+    check("a config found in a parent folder can extend", r.returncode == 0 and '"PORT"' in r.stdout, r)
+    r = go(tree, ["-c", os.path.join("apps", "web", "envfuse.json"), *as_json], folder=".")
+    check("extends is relative to its own config, not the current folder", r.returncode == 0 and '"PORT"' in r.stdout and '"value-1"' in r.stdout, r)
+    r = go({**tree, "apps/web/envfuse.json": {"env": {"A": {"default": "a"}}}}, as_json)
+    check("nothing is inherited without extends", json.loads(r.stdout or "{}") == {"A": "a"}, r)
+    r = go(tree, ["check"])
+    check("check shows what's inherited", r.returncode == 0 and "ssm:///app/dev/P1" in r.stdout and re.search("NEW +not included", r.stdout), r)
+    r = go(tree, ["--var", "env=prod", "check"])
+    check("--var sets an inherited var", "ssm:///app/prod/P1" in r.stdout, r)
+    r = go({**tree, "apps/web/envfuse.json": {**app, "vars": {"env": {"from": [{"file": ".environment"}]}}}}, ["check"])
+    check("a redeclared var changes inherited entries", "ssm:///app/prod/P1" in r.stdout, r)
+    puts.clear()
+    r = go({**tree, "apps/web/envfuse.json": {"extends": "../../envfuse.json"}}, ["set", "NEW", "v", "-y"])
+    check("set stores an inherited variable", r.returncode == 0 and [p["Name"] for p in puts] == ["/app/dev/NEW"], (r, puts))
+    h = Home(files={k: json.dumps(v) if isinstance(v, dict) else v for k, v in tree.items()})
+    with open(os.path.join(h.dir, "apps/web/envfuse.json"), "w") as f:
+        json.dump({**app, "extends": os.path.join(h.dir, "envfuse.json")}, f)
+    r = go({"envfuse.json": root}, as_json, h=h)
+    check("extends takes an absolute path", r.returncode == 0 and '"value-1"' in r.stdout, r)
+    r = go({**tree, "apps/shared.json": {"extends": "../envfuse.json", "env": {"P1": {"default": "shared"}, "S": {"default": "s"}}}, "apps/web/envfuse.json": {**app, "extends": "../shared.json"}}, as_json)
+    check("a parent can extend another", json.loads(r.stdout or "{}") == {"P1": "shared", "P2": "mine", "TOKEN": "plain-token", "S": "s", "PORT": "3000"}, r)
+
+    r = go({"envfuse.json": {"envFrom": ["ssm:///one/*"], "env": {"LIST": {"default": "root"}}}, "apps/web/envfuse.json": {"extends": "../../envfuse.json", "envFrom": ["ssm:///two/*"], "env": {"PLAIN": {"default": "", "include": False}}}}, as_json)
+    check("a config's paths are added after the inherited ones", json.loads(r.stdout or "{}") == {"LIST": "root", "A": "one-a", "B": "two-b", "C": "two-c"}, r)
+    r = go({"envfuse.json": {"envFrom": ["ssm:///none/*"], "env": {}}, "apps/web/envfuse.json": {"extends": "../../envfuse.json", "envFrom": ["ssm:///none/*"]}}, ["check"])
+    check("an inherited path names its config", r.returncode == 1 and re.search(r"\n  envFrom\[0\] \(in .*envfuse.json\) \(ssm:///none/\*\)\n  envFrom\[0\] \(ssm:///none/\*\)", r.stderr), r)
+
+    inherits = "envfuse.json, which it extends"
+    for name, files, whys in [
+        ("a config that extends itself", {"apps/web/envfuse.json": {"extends": "../web/./envfuse.json"}}, ["extends goes in a circle"]),
+        ("a longer circle", {"envfuse.json": {"extends": "apps/web/../web/envfuse.json"}}, ["extends goes in a circle", " -> "]),
+        ("a missing parent", {"apps/web/envfuse.json": {"extends": "../nope.json"}}, ["envfuse.json: cannot read ", "nope.json, which it extends"]),
+        ("a parent's missing parent", {"envfuse.json": {"extends": "nope.json"}}, [inherits + ": cannot read ", "nope.json, which it extends"]),
+        ("a parent that isn't JSON", {"envfuse.json": "{"}, [inherits + ": not valid JSON"]),
+        ("a parent with an unknown key", {"envfuse.json": {**root, "sources": {}}}, [inherits + ': config: unknown key "sources"']),
+        ("a parent with no env", {"envfuse.json": {}}, [inherits + ": config needs an env object"]),
+        ("an unknown var in a parent's entry", {"envfuse.json": {"env": {"A": {"default": "{nope}"}}}}, ["env.A (in ", 'envfuse.json): unknown var "nope"']),
+        ("a parent's var with the wrong type", {"envfuse.json": {**root, "vars": {**root["vars"], "n": {"type": "number", "from": [{"value": "x"}]}}}}, ['var "n" must be a number (declared in ', "envfuse.json)"]),
+    ]:
+        r = go({**tree, **files}, ["check"])
+        check(f"extends: {name}", r.returncode == 1 and r.stdout == "" and all(w in r.stderr for w in whys), r)
+    r = go({**tree, "apps/web/envfuse.json": {**app, "env": {"OWN": {"default": "{nope}"}}}}, ["check"])
+    check("extends: a config's own mistake isn't put on its parent", r.returncode == 1 and 'env.OWN: unknown var "nope"' in r.stderr and "extends" not in r.stderr, r)
+    if not WINDOWS:
+        h = Home(files={k: json.dumps(v) if isinstance(v, dict) else v for k, v in tree.items()})
+        os.symlink(os.path.join(h.dir, "apps"), os.path.join(h.dir, "apps/web/loop"))
+        with open(os.path.join(h.dir, "apps/web/envfuse.json"), "w") as f:
+            json.dump({"extends": "loop/web/envfuse.json"}, f)
+        r = go({}, ["check"], h=h)
+        check("extends: a circle through a link", r.returncode == 1 and "extends goes in a circle" in r.stderr, r)
+
+
 def schema(go):
     """The schema and the parser must agree. `None` as the reason means the config is fine."""
     out = subprocess.run([BIN, "schema"], capture_output=True, text=True)
@@ -709,9 +957,12 @@ def schema(go):
         example = json.load(f)
     entry = lambda e: {"env": {"A": e}}
     var = lambda v: {"vars": {"a": v}, "env": {}}
+    path = lambda *items: {"envFrom": [*items], "env": {}}
     for name, conf, ok in [
         ("example", example, True), ("test config", CONFIG, True), ("empty env", {"env": {}}, True),
         ("$schema key", {"$schema": "x", "env": {}}, True), ("no env", {}, False), ("not an object", [], False),
+        ("extends without env", {"extends": "base.json"}, True), ("extends with env", {"extends": "./base.json", "env": {}}, True), ("extends with env list", {"extends": "base.json", "env": []}, False),
+        ("extends empty", {"extends": "", "env": {}}, False), ("extends list", {"extends": ["base.json"], "env": {}}, False), ("extends null", {"extends": None, "env": {}}, False),
         ("unknown key", {"env": {}, "sources": {}}, False), ("env list", {"env": []}, False),
         ("entry with default only", entry({"default": 1.5}), True), ("empty entry", entry({}), False),
         ("optional alone", entry({"optional": True}), False), ("entry typo", entry({"default": "", "optonal": True}), False),
@@ -720,6 +971,11 @@ def schema(go):
         ("include false", entry({"from": "ssm:///nope", "include": False}), True), ("include condition", entry({"default": "", "include": "{1 < 2 && 'a' == 'a'}"}), True),
         ("include number", entry({"default": "", "include": 1}), False), ("include text", entry({"default": "", "include": "true"}), False), ("include alone", entry({"include": True}), False),
         ("dashed var name", {"vars": {"log-level": {}}, "env": {}}, True), ("spaced var name", {"vars": {"a b": {}}, "env": {}}, False), ("var named true", {"vars": {"true": {}}, "env": {}}, False),
+        ("path", path("ssm:///one/*"), True), ("path in a var", {**path("{'ssm:///one/*'}"), "vars": {}}, True), ("no paths", path(), True), ("path without env", {"envFrom": []}, False),
+        ("path entry", path({"from": "ssm:///none/*", "optional": True}, {"from": "ssm:///none/*", "include": "{1 > 2}"}), True), ("path not in a list", {"envFrom": "ssm:///one/*", "env": {}}, False),
+        ("path of nothing", path({"optional": True}), False), ("path with default", path({"from": "ssm:///one/*", "default": "x"}), False), ("path number", path(5), False), ("path include text", path({"from": "ssm:///one/*", "include": "no"}), False),
+        ("root path", path("ssm:///*"), False), ("path with an empty part", path("ssm:///one//*"), False), ("path without *", path("ssm:///one/A"), False), ("path ending in part of a name", path("ssm:///one/A*"), False),
+        ("path with two *", path("ssm:///*/one/*"), False), ("path without a leading slash", path("ssm://one/*"), False), ("path of secrets", path("secretsmanager:///one/*"), False), ("* in env", entry("ssm:///one/*"), False),
         ("unknown source", entry("vault:///a"), False), ("no source", entry("/a/b"), False), ("empty name", entry("ssm://"), False),
         ("secret", entry({"from": "secretsmanager://a#b", "include": False}), True), ("empty secret name", entry("secretsmanager://"), False), ("secret key alone", entry("secretsmanager://#b"), False), ("empty secret key", entry("secretsmanager://a#"), False),
         ("secrets region", {"defaults": {"secretsmanager": {"region": "us-east-1"}}, "env": {}}, True), ("secrets region typo", {"defaults": {"secretsmanager": {"regoin": "x"}}, "env": {}}, False),
@@ -729,7 +985,7 @@ def schema(go):
         ("var source null", var({"from": [{"value": None}]}), False), ("var source env number", var({"from": [{"env": 1}]}), False),
         ("defaults unknown", {"defaults": {"s3": {}}, "env": {}}, False), ("region number", {"defaults": {"ssm": {"region": 1}}, "env": {}}, False),
     ]:
-        r = go(conf, ["--var", "env=dev", "--", "true"] if "{env}" in json.dumps(conf) else ["--", "true"])
+        r = go(conf, ["--var", "env=dev", "--", "true"] if "{env}" in json.dumps(conf) else ["--", "true"], files={"base.json": '{"env":{}}'})
         if conf is example:
             x = go(conf, ["--", "env"])
             got = dict(l.split("=", 1) for l in x.stdout.splitlines() if l.split("=")[0] in example["env"])
@@ -738,6 +994,8 @@ def schema(go):
                 "STRIPE_KEY": "plain-token", "DB_USER": "admin", "DB_PASSWORD": DB["password"],
                 "LOG_LEVEL": "info", "CACHE_PREFIX": "app-dev", "MAX_CONNECTIONS": "10", "APP_ENV": "dev", "PORT": "3000",
                 "TELEMETRY": "false", "PRIVILEGED_PORT": "false", "LOG_FORMAT": '{"env":"dev"}'}, x)
+            x = go(conf, ["--", "printenv", "REGION_NAME"])
+            check("example loads its path", x.stdout == "home\n", x)
             x = go(conf, ["--var", "debug=yes", "--", "sh", "-c", 'echo "$DEBUG_TOKEN|${PAGER_KEY-unset}"'])
             check("example with debug on", x.stdout == "dbg|unset\n", x)
             x = go(conf, ["--var", "env=prod", "--", "true"])

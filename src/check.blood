@@ -2,7 +2,7 @@
 namespace envfuse
 
 priv fn Outcome.word(o: Outcome) -> str {
-    match o { .Found { .. } => "found", .Default { .. } => "default", .Skipped => "skipped", .Missing => "missing" }
+    match o { .Found { .. } => "found", .Default { .. } => "default", .Kept { .. } => "already set", .Skipped => "skipped", .Missing => "missing" }
 }
 
 priv fn padded(text: str, width: u64) -> str {
@@ -45,8 +45,10 @@ priv fn table(entries: Vec<EnvEntry>, wants: Vec<Want>, words: Vec<str>, taken: 
     out
 }
 
-priv fn names_taken(entries: Vec<EnvEntry>) -> Vec<str> needs { std.sys.Env } {
+/// None with `--override`, as it looks them up too.
+priv fn names_taken(entries: Vec<EnvEntry>, override: bool) -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = []
+    if override { return out }
     for e in entries { if std.sys.Env.var_non_empty(e.name).is_some() { out.push(e.name.clone()) } }
     out
 }
@@ -54,9 +56,10 @@ priv fn names_taken(entries: Vec<EnvEntry>) -> Vec<str> needs { std.sys.Env } {
 /// Fails if running a command would.
 pub fn check_env(path: str, a: Args) needs { Host } fails { Error } {
     let conf = read_config(path, a.vars)?
-    let wants = plan(conf.0.env, conf.1)?
-    let got = fetch(wants, a.profile, conf.0.regions, false)?
-    std.sys.Stdio.write_out(report(conf.0.env, wants, names_taken(conf.0.env), got)) ?? ()
+    let wants = plan(conf.0.env, conf.1, a.override)?
+    let paths = plan_paths(conf.0.paths, conf.1)?
+    let got = fetch(mut wants, paths, mut conf.0.env, a.override, a.profile, conf.0.regions, false)?
+    std.sys.Stdio.write_out(report(conf.0.env, wants, names_taken(conf.0.env, a.override), got)) ?? ()
     let _ = settle(wants, got)?
 }
 
@@ -64,6 +67,7 @@ pub fn check_env(path: str, a: Args) needs { Host } fails { Error } {
 /// doesn't ask for it in `needs`.
 pub fn check_offline(path: str, a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Error } {
     let conf = read_config(path, a.vars)?
-    let wants = plan(conf.0.env, conf.1)?
-    std.sys.Stdio.write_out(report_offline(conf.0.env, wants, names_taken(conf.0.env))) ?? ()
+    let wants = plan(conf.0.env, conf.1, a.override)?
+    for p in plan_paths(conf.0.paths, conf.1)? { p.add_itself(mut conf.0.env, mut wants) }
+    std.sys.Stdio.write_out(report_offline(conf.0.env, wants, names_taken(conf.0.env, a.override))) ?? ()
 }

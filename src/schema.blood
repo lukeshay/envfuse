@@ -8,10 +8,15 @@ pub const SCHEMA: str = """
   "$$id": "https://github.com/lukeshay/envfuse/releases/latest/download/envfuse.schema.json",
   "title": "envfuse config",
   "type": "object",
-  "required": ["env"],
+  "anyOf": [{ "required": ["env"] }, { "required": ["extends"] }],
   "additionalProperties": false,
   "properties": {
     "$$schema": { "type": "string" },
+    "extends": {
+      "description": "Another config to take vars, defaults, envFrom and env from. The path is relative to this config, and what's here wins.",
+      "type": "string",
+      "minLength": 1
+    },
     "vars": {
       "description": "Values for {name} templates. Set one with --var name=value, or list where to look.",
       "type": "object",
@@ -49,6 +54,11 @@ pub const SCHEMA: str = """
         }
       }
     },
+    "envFrom": {
+      "description": "Paths to load every SSM parameter from. Each one directly under a path sets the variable named after its last part. env wins over these, and a later path wins over an earlier one.",
+      "type": "array",
+      "items": { "anyOf": [{ "$$ref": "#/definitions/path" }, { "$$ref": "#/definitions/pathEntry" }] }
+    },
     "env": {
       "description": "Environment variables to set. One that is already set and not empty is left alone.",
       "type": "object",
@@ -63,7 +73,30 @@ pub const SCHEMA: str = """
     "uri": {
       "description": "Where the value comes from, such as ssm:///app/{env}/API_KEY or secretsmanager://app/{env}#API_KEY.",
       "type": "string",
-      "pattern": "^(ssm://.|secretsmanager://[^#]+(#.+)?$$|[{])"
+      "pattern": "^(ssm://[^*]+$$|secretsmanager://[^#]+(#.+)?$$|[{])"
+    },
+    "path": {
+      "description": "An SSM path that ends in /*, such as ssm:///app/{env}/*.",
+      "type": "string",
+      "pattern": "^(ssm://(/[^/*]+)+/[*]$$|[{])"
+    },
+    "pathEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from"],
+      "properties": {
+        "from": { "$$ref": "#/definitions/path" },
+        "include": {
+          "description": "When false, the path is skipped entirely. Takes a boolean or a condition.",
+          "anyOf": [{ "type": "boolean" }, { "$$ref": "#/definitions/condition" }],
+          "default": true
+        },
+        "optional": {
+          "description": "Skip the path when it has no parameters, instead of failing. Takes a boolean or a condition.",
+          "anyOf": [{ "type": "boolean" }, { "$$ref": "#/definitions/condition" }],
+          "default": false
+        }
+      }
     },
     "condition": {
       "description": "An expression that gives a boolean, such as {env == 'prod' && !ci}.",

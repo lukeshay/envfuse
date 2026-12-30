@@ -1,7 +1,7 @@
 /// SSM Parameter Store.
 namespace envfuse
 
-/// `GetParameters` takes at most this many names.
+/// `GetParameters` takes at most this many names, and `GetParametersByPath` gives at most this many at once.
 priv const SSM_BATCH: u64 = 10
 
 priv fn ssm_call(c: Creds, area: str, action: str, body: str) -> Reply needs { http.Client, std.sys.Env, std.sys.Clock } fails { Error } {
@@ -55,8 +55,35 @@ pub fn read_parameters(body: str, asked: Vec<str>, mut out: Map<str, str>, mut p
         for a in asked {
             if a != "$name$selector" && (arn.is_empty() || a != "$arn$selector") { continue }
             out.insert(a.clone(), value.clone())
-            if kind == "String" || kind == "StringList" { plain.push(a.clone()) }
+            if is_plain(kind) { plain.push(a.clone()) }
         }
+    }
+}
+
+priv fn is_plain(kind: str) -> bool { kind == "String" || kind == "StringList" }
+
+/// The names of the parameters directly under `path`. Adds their decrypted values to `out`, and the
+/// names of those that aren't stored as a secret to `plain`.
+pub fn ssm_by_path(c: Creds, area: str, path: str, mut out: Map<str, str>, mut plain: Vec<str>) -> Vec<str> needs { http.Client, std.sys.Env, std.sys.Clock } fails { Error } {
+    let names: Vec<str> = []
+    let next = ""
+    loop {
+        let body = "{\"Path\":${json_str(path).encode()},\"Recursive\":false,\"WithDecryption\":true,\"MaxResults\":$SSM_BATCH$next}"
+        let r = ssm_call(c, area, "GetParametersByPath", body)?
+        if r.status != 200 { fail err(ssm_problem(c, "GetParametersByPath", r)) }
+        let v = std.json.Value.parse(r.body) ?? fail err("SSM returned an unreadable response")
+        let list = v.get_view("Parameters") ?? fail err("SSM returned no Parameters")
+        for i in 0..list.len() {
+            let p = list.at_view(i) ?? continue
+            let name = get_str(p, "Name") ?? ""
+            if !name.starts_with("$path/") { fail err("SSM returned \"$name\", which isn't under $path") }
+            out.insert(name.clone(), get_str(p, "Value") ?? fail err("SSM returned $name without a value"))
+            if is_plain(get_str(p, "Type") ?? "") { plain.push(name.clone()) }
+            names.push(name)
+        }
+        // A page can be empty and still not be the last.
+        let token = get_str(v, "NextToken") ?? return names
+        next = ",\"NextToken\":${json_str(token).encode()}"
     }
 }
 

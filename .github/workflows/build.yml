@@ -59,6 +59,10 @@ jobs:
           test "$(./envfuse version)" = "envfuse $VERSION"
           pip install -q -r test/requirements.txt
           python3 -u test/e2e.py ./envfuse
+      - name: Export to the next step
+        run: python3 test/github_env.py write ./envfuse
+      - name: Check what the last step exported
+        run: python3 test/github_env.py read
       - if: inputs.version
         run: tar -czf envfuse-${{ matrix.name }}.tar.gz envfuse LICENSE README.md
       - if: inputs.version
@@ -124,6 +128,10 @@ jobs:
           test "$(./envfuse version | tr -d '\r')" = "envfuse $VERSION"
           pip install -q -r test/requirements.txt
           python -u test/e2e.py ./envfuse
+      - name: Export to the next step
+        run: python test/github_env.py write ./envfuse
+      - name: Check what the last step exported
+        run: python test/github_env.py read
       - if: inputs.version
         run: 7z a envfuse-windows-x64.zip envfuse.exe LICENSE README.md
       - if: inputs.version

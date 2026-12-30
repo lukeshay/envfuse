@@ -2,15 +2,16 @@
 namespace envfuse
 
 @derive(Copy, Eq)
-pub enum Format { Dotenv, Docker, Json, Shell }
+pub enum Format { Dotenv, Docker, Github, Json, Shell }
 
 pub fn Format.parse(word: str) -> Format fails { Error } {
     match word {
         "dotenv" => .Dotenv,
         "docker" => .Docker,
+        "github" => .Github,
         "json" => .Json,
         "shell" => .Shell,
-        _ => fail err("unknown format \"$word\" (supported: dotenv, docker, json, shell)"),
+        _ => fail err("unknown format \"$word\" (supported: dotenv, docker, github, json, shell)"),
     }
 }
 
@@ -18,17 +19,19 @@ pub fn Format.parse(word: str) -> Format fails { Error } {
 /// reads this might not have the same environment.
 pub fn export_env(path: str, a: Args) needs { Host } fails { Error } {
     let conf = read_config(path, a.vars)?
+    let wants = plan(conf.0.env, conf.1, a.override)?
+    let paths = plan_paths(conf.0.paths, conf.1)?
+    let got = fetch(mut wants, paths, mut conf.0.env, a.override, a.profile, conf.0.regions, in_workflow())?
     let values: Map<str, str> = Map.new()
-    for v in already_set(conf.0.env, conf.1)? { values.insert(v.0.clone(), v.1.clone()) }
-    let wants = plan(conf.0.env, conf.1)?
-    for v in settle(wants, fetch(wants, a.profile, conf.0.regions, in_workflow())?)? { values.insert(v.0.clone(), v.1.clone()) }
+    if !a.override { for v in already_set(conf.0.env, conf.1)? { values.insert(v.0.clone(), v.1.clone()) } }
+    for v in settle(wants, got)? { values.insert(v.0.clone(), v.1.clone()) }
     let sorted: Vec<(str, str)> = []
     for e in conf.0.env { if values.get_cloned(e.name) is .Some(v) { sorted.push((e.name.clone(), v)) } }
     // Printed in one go, so that a failure prints nothing.
     std.sys.Stdio.write_out(format_env(sorted, a.format ?? .Dotenv)?) ?? fail err("cannot write the output")
 }
 
-pub fn format_env(values: Vec<(str, str)>, format: Format) -> str fails { Error } {
+pub fn format_env(values: Vec<(str, str)>, format: Format) -> str needs { std.sys.Random } fails { Error } {
     if format == .Json {
         let o = std.json.object()
         for v in values { o.push(v.0, json_str(v.1)) }
@@ -41,6 +44,7 @@ pub fn format_env(values: Vec<(str, str)>, format: Format) -> str fails { Error 
         if v.1.contains("\0") { fail err("the value of ${v.0} can't be an environment variable") }
         out.push(match format {
             .Shell => "export ${v.0}='${v.1.replace("'", "'\\''")}'\n",
+            .Github => github_block(v.0, v.1, github_delimiter()?)?,
             .Docker => "${v.0}=${docker_value(v.0, v.1)?}\n",
             _ => "${v.0}=${dotenv_value(v.0, v.1)?}\n",
         })
