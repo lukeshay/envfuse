@@ -26,6 +26,13 @@ pub struct EnvEntry {
     pub fallback: Option<str>
 }
 
+/// An item of `envFrom`: every parameter under a path.
+pub struct PathEntry {
+    pub from: str
+    pub include: Flag
+    pub optional: Flag
+}
+
 /// `defaults.<source>.region`
 pub struct Regions {
     pub ssm: Option<str>
@@ -35,6 +42,7 @@ pub struct Regions {
 pub struct Config {
     pub vars: Vec<VarDecl>
     pub regions: Regions
+    pub paths: Vec<PathEntry>
     pub env: Vec<EnvEntry>
 }
 
@@ -112,7 +120,7 @@ priv fn parse_var(name: str, v: std.json.Value) -> VarDecl fails { Error } {
     VarDecl { name: name.clone(), kind, from }
 }
 
-priv fn is_env_name(name: str) -> bool {
+pub fn is_env_name(name: str) -> bool {
     name.len() > 0 && !name.contains("=") && !name.contains("\0")
 }
 
@@ -142,6 +150,13 @@ priv fn parse_entry(name: str, v: std.json.Value) -> EnvEntry fails { Error } {
     }
 }
 
+priv fn parse_path_entry(v: std.json.Value, at: str) -> PathEntry fails { Error } {
+    if v.is_str() { return PathEntry { from: text_of(v, at)?, include: .Fixed(true), optional: .Fixed(false) } }
+    only_keys(v, at, ["from", "include", "optional"])?
+    let from = v.get_view("from") ?? fail err("$at needs from")
+    PathEntry { from: text_of(from, "$at.from")?, include: parse_flag(v, "include", at, true)?, optional: parse_flag(v, "optional", at, false)? }
+}
+
 priv fn parse_region(defaults: std.json.Value, scheme: str) -> Option<str> fails { Error } {
     let s = defaults.get_view(scheme) ?? return .None
     only_keys(s, "defaults.$scheme", ["region"])?
@@ -153,7 +168,7 @@ pub fn Config.parse(text: str) -> Config fails { Error } {
     let root = try { std.json.Value.parse(text)? } catch {
         std.json.Bad { .. } => fail err("not valid JSON"),
     }
-    only_keys(root, "config", ["$$schema", "vars", "defaults", "env"])?
+    only_keys(root, "config", ["$$schema", "vars", "defaults", "envFrom", "env"])?
     let vars: Vec<VarDecl> = []
     if root.get_view("vars") is .Some(v) {
         for name in object_keys(v, "vars")? {
@@ -166,12 +181,19 @@ pub fn Config.parse(text: str) -> Config fails { Error } {
         regions.ssm = parse_region(d, "ssm")?
         regions.secrets = parse_region(d, "secretsmanager")?
     }
+    let paths: Vec<PathEntry> = []
+    if root.get_view("envFrom") is .Some(list) {
+        if !list.is_array() { fail err("envFrom must be a list") }
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(item) { paths.push(parse_path_entry(item, "envFrom[$i]")?) }
+        }
+    }
     let env: Vec<EnvEntry> = []
     let e = root.get_view("env") ?? fail err("config needs an env object")
     for name in object_keys(e, "env")? {
         if e.get_view(name) is .Some(item) { env.push(parse_entry(name, item)?) }
     }
-    Config { vars, regions, env }
+    Config { vars, regions, paths, env }
 }
 
 /// Resolves every var: `--var` first, then its `from` list in order. Empty env vars and files count

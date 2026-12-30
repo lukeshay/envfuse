@@ -34,10 +34,11 @@ pub fn report(entries: Vec<EnvEntry>, wants: Vec<Want>, taken: Vec<str>, got: Ma
 /// Fails if running a command would.
 pub fn check_env(path: str, a: Args) needs { Host } fails { Error } {
     let conf = read_config(path, a.vars)?
+    let wants = plan(conf.0.env, conf.1)?
+    let paths = plan_paths(conf.0.paths, conf.1)?
+    let got = fetch(mut wants, paths, mut conf.0.env, a.profile, conf.0.regions, false)?
     let taken: Vec<str> = []
     for e in conf.0.env { if std.sys.Env.var_non_empty(e.name).is_some() { taken.push(e.name.clone()) } }
-    let wants = plan(conf.0.env, conf.1)?
-    let got = fetch(wants, a.profile, conf.0.regions, false)?
     std.sys.Stdio.write_out(report(conf.0.env, wants, taken, got)) ?? ()
     let _ = settle(wants, got)?
 }

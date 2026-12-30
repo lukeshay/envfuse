@@ -66,6 +66,38 @@ test "sources are parsed from their URI" {
     for bad in ["secretsmanager://", "secretsmanager://#k", "secretsmanager://a#", "ssm://", "/a", "vault://a"] { assert (try parse_ref(bad)).is_err() }
 }
 
+test "a path has to be exact" {
+    assert parse_path("ssm:///app/dev/*")? == "/app/dev"
+    assert parse_path("ssm:///a/*")? == "/a"
+    for bad in [
+        "ssm:///*", "ssm:////*", "ssm:///a//*", "ssm:////a/*", "ssm:///a/b", "ssm:///a*", "ssm:///a/*/*", "ssm:///*/a/*", "ssm:///a/*:3", "ssm://a/*",
+        "secretsmanager:///a/*", "/a/*", "", "ssm://", "ssm:///",
+    ] { assert (try parse_path(bad)).is_err() }
+    let v = vars_of([("env", .String, ""), ("star", .String, "*")])?
+    for bad in ["ssm:///{env}/*", "ssm:///app/{env}/*", "ssm:///{star}/*"] { assert (try parse_path(render(bad, v)?)).is_err() }
+}
+
+test "* belongs in envFrom" {
+    for bad in ["ssm:///app/*", "ssm:///a*b"] {
+        try { let _ = parse_ref(bad)?; assert false } catch { Error { msg } => { assert msg.contains("envFrom") } }
+    }
+    assert parse_ref("secretsmanager://a#*")?.key == .Some("*")
+}
+
+test "paths that aren't included are never looked at" {
+    let conf = Config.parse("{\"envFrom\":[{\"from\":\"{nope}\",\"include\":\"{ci}\"},{\"from\":\"ssm:///b/*\",\"optional\":\"{!ci}\"}],\"env\":{}}")?
+    let wants = plan_paths(conf.paths, vars_of([("ci", .Boolean, "no")])?)?
+    assert wants.len() == 1 && wants[0].at == "envFrom[1]" && wants[0].path == "/b" && wants[0].optional
+    assert (try plan_paths(conf.paths, vars_of([("ci", .Boolean, "yes")])?)).is_err()
+}
+
+test "env wins over paths, and later paths over earlier ones" {
+    let conf = Config.parse("{\"env\":{\"MINE\":\"ssm:///x\",\"OFF\":{\"default\":1,\"include\":false}}}")?
+    let listed: Vec<(str, str)> = [("A", "/1/A"), ("MINE", "/1/MINE"), ("B", "/1/B"), ("OFF", "/2/OFF"), ("A", "/2/A")]
+    assert pick(listed, conf.env)? == [("A", "/2/A"), ("B", "/1/B")]
+    assert (try pick([("", "/1/")], conf.env)).is_err()
+}
+
 test "a secret's keys are read as text" {
     let text = "{\"s\":\"a\\nb\",\"n\":1.50,\"b\":false,\"o\":{\"x\":[1]},\"z\":null,\"e\":\"\"}"
     for want in [("s", "a\nb"), ("n", "1.50"), ("b", "false"), ("o", "{\"x\":[1]}"), ("e", "")] {
