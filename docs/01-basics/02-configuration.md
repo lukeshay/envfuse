@@ -9,12 +9,13 @@ envfuse reads `envfuse.json` from the current folder, or the nearest parent that
 
 | Key | What it's for |
 |---|---|
-| `env` | The [variables to set](#variables). Required |
+| `env` | The [variables to set](#variables). Required, unless there's an `extends` |
 | `vars` | [Values to reuse](03-vars.md) in `env`, such as the environment's name |
 | `defaults` | [Settings for the sources](#defaults) |
+| `extends` | [Another config to build on](#share-config-between-folders) |
 | `$schema` | Gives you completion and checks in your editor |
 
-[This example](https://github.com/lukeshay/envfuse/blob/main/examples/envfuse.json) shows every feature.
+[This example](https://github.com/lukeshay/envfuse/blob/main/examples/envfuse.json) shows every feature except `extends`.
 
 ## Variables
 
@@ -77,6 +78,55 @@ You always get the current version. Binary secrets aren't supported.
   }
 }
 ```
+
+## Share config between folders
+
+`extends` takes everything from another config. In a monorepo, put what's shared at the top:
+
+```json title="envfuse.json"
+{
+  "vars": {
+    "env": { "from": [{ "env": "ENVIRONMENT" }, { "file": ".environment" }, { "value": "dev" }] }
+  },
+  "defaults": { "ssm": { "region": "us-east-1" } },
+  "env": {
+    "SENTRY_DSN": "ssm:///shared/{env}/SENTRY_DSN",
+    "LOG_LEVEL": { "default": "info" }
+  }
+}
+```
+
+Then add to it in each app:
+
+```json title="apps/web/envfuse.json"
+{
+  "extends": "../../envfuse.json",
+  "env": {
+    "API_KEY": "ssm:///web/{env}/API_KEY",
+    "LOG_LEVEL": { "default": "debug" }
+  }
+}
+```
+
+In `apps/web`, this sets `SENTRY_DSN`, `LOG_LEVEL` as `debug`, and `API_KEY`. envfuse never inherits from a parent folder's config unless you add `extends`.
+
+- The path is relative to the config it's in. It can't be a URL, and there can only be one, but that config can extend another.
+- A var or variable with the same name replaces the whole inherited one. `defaults` are replaced one source at a time.
+- Inherited variables use the final vars, so declaring `env` again changes their addresses too.
+- A var's `file` is relative to the config that declares it.
+
+To drop an inherited variable, turn it off:
+
+```json title="apps/web/envfuse.json"
+{
+  "extends": "../../envfuse.json",
+  "env": {
+    "SENTRY_DSN": { "default": "", "include": false }
+  }
+}
+```
+
+It needs the `default` because every variable must have that or a `from`.
 
 ## Editor support
 

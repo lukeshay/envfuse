@@ -116,10 +116,10 @@ priv fn find_config() -> str needs { std.sys.Fs } fails { Error } {
     }
 }
 
-/// The config with its vars resolved.
+/// The config, with what it extends, and its vars resolved.
 pub fn read_config(path: str, given: Map<str, str>) -> (Config, Map<str, Var>) needs { std.sys.Env, std.sys.Fs } fails { Error } {
-    let conf = Config.parse(std.sys.Fs.read_text(path) ?? fail err("cannot read it"))?
-    let vars = resolve_vars(conf.vars, given, parent_folder(path) ?? ".")?
+    let conf = load_config(path)?
+    let vars = resolve_vars(conf.vars, given)?
     (conf, vars)
 }
 

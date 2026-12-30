@@ -11,6 +11,8 @@ pub struct VarDecl {
     pub name: str
     pub kind: VarType
     pub from: Vec<VarSource>
+    /// The config that declares it, if that's one it was inherited from.
+    pub parent: Option<str> = .None
 }
 
 pub enum Flag {
@@ -24,6 +26,13 @@ pub struct EnvEntry {
     pub include: Flag
     pub optional: Flag
     pub fallback: Option<str>
+    /// The config that has it, if that's one it was inherited from.
+    pub parent: Option<str> = .None
+}
+
+/// What errors call it.
+pub fn EnvEntry.label(e: EnvEntry) -> str {
+    if e.parent is .Some(file) { "env.${e.name} (in $file)" } else { "env.${e.name}" }
 }
 
 /// `defaults.<source>.region`
@@ -33,6 +42,7 @@ pub struct Regions {
 }
 
 pub struct Config {
+    pub extends: Option<str>
     pub vars: Vec<VarDecl>
     pub regions: Regions
     pub env: Vec<EnvEntry>
@@ -153,7 +163,13 @@ pub fn Config.parse(text: str) -> Config fails { Error } {
     let root = try { std.json.Value.parse(text)? } catch {
         std.json.Bad { .. } => fail err("not valid JSON"),
     }
-    only_keys(root, "config", ["$$schema", "vars", "defaults", "env"])?
+    only_keys(root, "config", ["$$schema", "extends", "vars", "defaults", "env"])?
+    let extends: Option<str> = .None
+    if root.get_view("extends") is .Some(x) {
+        let file = text_of(x, "extends")?
+        if file.is_empty() { fail err("extends is empty") }
+        extends = .Some(file)
+    }
     let vars: Vec<VarDecl> = []
     if root.get_view("vars") is .Some(v) {
         for name in object_keys(v, "vars")? {
@@ -167,16 +183,17 @@ pub fn Config.parse(text: str) -> Config fails { Error } {
         regions.secrets = parse_region(d, "secretsmanager")?
     }
     let env: Vec<EnvEntry> = []
-    let e = root.get_view("env") ?? fail err("config needs an env object")
-    for name in object_keys(e, "env")? {
-        if e.get_view(name) is .Some(item) { env.push(parse_entry(name, item)?) }
-    }
-    Config { vars, regions, env }
+    if root.get_view("env") is .Some(e) {
+        for name in object_keys(e, "env")? {
+            if e.get_view(name) is .Some(item) { env.push(parse_entry(name, item)?) }
+        }
+    } else if extends.is_none() { fail err("config needs an env object") }
+    Config { extends, vars, regions, env }
 }
 
 /// Resolves every var: `--var` first, then its `from` list in order. Empty env vars and files count
 /// as unset. A var nothing sets is left out and only fails where a template uses it.
-pub fn resolve_vars(decls: Vec<VarDecl>, given: Map<str, str>, dir: str) -> Map<str, Var>
+pub fn resolve_vars(decls: Vec<VarDecl>, given: Map<str, str>) -> Map<str, Var>
     needs { std.sys.Env, std.sys.Fs } fails { Error }
 {
     for name in given.keys_view() {
@@ -191,11 +208,16 @@ pub fn resolve_vars(decls: Vec<VarDecl>, given: Map<str, str>, dir: str) -> Map<
             if found.is_some() { break }
             found = match s {
                 .Env(name) => std.sys.Env.var_non_empty(name),
-                .File(path) => read_var_file(join_path(dir, path))?,
+                .File(path) => read_var_file(path)?,
                 .Value(text) => .Some(text.clone()),
             }
         }
-        if found is .Some(raw) { out.insert(d.name.clone(), Var.parse(d.name, d.kind, raw)?) }
+        if found is .Some(raw) {
+            let v = try { Var.parse(d.name, d.kind, raw)? } catch {
+                Error { msg } => fail err(if d.parent is .Some(file) { "$msg (declared in $file)" } else { msg }),
+            }
+            out.insert(d.name.clone(), v)
+        }
     }
     out
 }

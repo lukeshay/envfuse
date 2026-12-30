@@ -77,7 +77,7 @@ pub fn plan(entries: Vec<EnvEntry>, vars: Map<str, Var>) -> Vec<Want> needs { st
             if e.from is .Some(uri) { r = .Some(parse_ref(render(uri, vars)?)?) }
             if e.fallback is .Some(t) { fallback = .Some(render(t, vars)?) }
             optional = e.optional.is_on(vars)?
-        } catch { Error { msg } => fail err("env.${e.name}: $msg") }
+        } catch { Error { msg } => fail err("${e.label()}: $msg") }
         out.push(Want { env: e.name.clone(), ref: move r, optional, fallback })
     }
     out
@@ -103,7 +103,7 @@ pub fn already_set(entries: Vec<EnvEntry>, vars: Map<str, Var>) -> Vec<(str, str
     let out: Vec<(str, str)> = []
     for e in entries {
         let value = std.sys.Env.var_non_empty(e.name) ?? continue
-        let on = try { e.include.is_on(vars)? } catch { Error { msg } => fail err("env.${e.name}: $msg") }
+        let on = try { e.include.is_on(vars)? } catch { Error { msg } => fail err("${e.label()}: $msg") }
         if on { out.push((e.name.clone(), value)) }
     }
     out

@@ -533,6 +533,7 @@ def cli():
     masking(go)
     secrets(go)
     schema(go)
+    extending()
     h = Home(files={"sub/deep/x": ""})
     r = subprocess.run([BIN, "--", "printenv", "WHO"], cwd=os.path.join(h.dir, "sub/deep"), env=h.env(ENV), capture_output=True, text=True)
     check("config is found in a parent folder", r.stdout == "ENV\n", r)
@@ -658,6 +659,78 @@ def secrets(go):
         check(f"{name} is an error, even if optional", r.returncode == 1 and why in r.stderr and "plain-token" not in r.stderr, r)
 
 
+def extending():
+    root = {"vars": {"env": {"from": [{"file": ".environment"}, {"value": "nope"}]}, "n": {"type": "number", "from": [{"value": 1}]}},
+            "defaults": {"ssm": {"region": "eu-west-1"}, "secretsmanager": {"region": "eu-west-1"}},
+            "env": {"P1": "ssm:///app/{env}/P1", "P2": "ssm:///app/{env}/P2", "TOKEN": "secretsmanager://app/dev/token", "NEW": "ssm:///app/{env}/NEW"}}
+    app = {"extends": "../../envfuse.json", "defaults": {"ssm": {"region": "us-east-1"}},
+           "env": {"PORT": {"default": 3000}, "P2": {"default": "mine"}, "NEW": {"default": "", "include": False}}}
+
+    def go(files, args, folder="apps/web", env=None, h=None):
+        h = h or Home(files={k: v if isinstance(v, str) else json.dumps(v) for k, v in files.items()})
+        if "envfuse.json" in files:
+            with open(os.path.join(h.dir, "envfuse.json"), "w") as f:
+                f.write(files["envfuse.json"] if isinstance(files["envfuse.json"], str) else json.dumps(files["envfuse.json"]))
+        os.makedirs(os.path.join(h.dir, folder), exist_ok=True)
+        return subprocess.run([BIN, *args], cwd=os.path.join(h.dir, folder), env=h.env({**ENV, "AWS_REGION": "", **(env or {})}), capture_output=True, text=True, timeout=60)
+
+    # The child's folder has the same file, which must not be the one that's read.
+    tree = {"envfuse.json": root, ".environment": "dev", "apps/web/.environment": "prod", "apps/web/envfuse.json": app}
+    as_json = ["export", "--format", "json"]
+    log.clear()
+    r = go(tree, as_json)
+    check("a config inherits from its parent, in order", r.returncode == 0 and list(json.loads(r.stdout or "{}").items()) == [("P1", "value-1"), ("P2", "mine"), ("TOKEN", "plain-token"), ("PORT", "3000")], r)
+    check("each source's region is inherited separately", log == ["ssm:1", "GetSecretValue:app/dev/token:eu-west-1"], log)
+    r = go(tree, ["--", sys.executable, "-c", "import os; print(os.environ['P1'], os.environ['PORT'], 'NEW' in os.environ)"])
+    check("a command runs with what's inherited", r.stdout == "value-1 3000 False\n", r)
+    r = go(tree, as_json, folder="apps/web/src/deep")
+    check("a config found in a parent folder can extend", r.returncode == 0 and '"PORT"' in r.stdout, r)
+    r = go(tree, ["-c", os.path.join("apps", "web", "envfuse.json"), *as_json], folder=".")
+    check("extends is relative to its own config, not the current folder", r.returncode == 0 and '"PORT"' in r.stdout and '"value-1"' in r.stdout, r)
+    r = go({**tree, "apps/web/envfuse.json": {"env": {"A": {"default": "a"}}}}, as_json)
+    check("nothing is inherited without extends", json.loads(r.stdout or "{}") == {"A": "a"}, r)
+    r = go(tree, ["check"])
+    check("check shows what's inherited", r.returncode == 0 and "ssm:///app/dev/P1" in r.stdout and re.search("NEW +not included", r.stdout), r)
+    r = go(tree, ["--var", "env=prod", "check"])
+    check("--var sets an inherited var", "ssm:///app/prod/P1" in r.stdout, r)
+    r = go({**tree, "apps/web/envfuse.json": {**app, "vars": {"env": {"from": [{"file": ".environment"}]}}}}, ["check"])
+    check("a redeclared var changes inherited entries", "ssm:///app/prod/P1" in r.stdout, r)
+    puts.clear()
+    r = go({**tree, "apps/web/envfuse.json": {"extends": "../../envfuse.json"}}, ["set", "NEW", "v", "-y"])
+    check("set stores an inherited variable", r.returncode == 0 and [p["Name"] for p in puts] == ["/app/dev/NEW"], (r, puts))
+    h = Home(files={k: json.dumps(v) if isinstance(v, dict) else v for k, v in tree.items()})
+    with open(os.path.join(h.dir, "apps/web/envfuse.json"), "w") as f:
+        json.dump({**app, "extends": os.path.join(h.dir, "envfuse.json")}, f)
+    r = go({"envfuse.json": root}, as_json, h=h)
+    check("extends takes an absolute path", r.returncode == 0 and '"value-1"' in r.stdout, r)
+    r = go({**tree, "apps/shared.json": {"extends": "../envfuse.json", "env": {"P1": {"default": "shared"}, "S": {"default": "s"}}}, "apps/web/envfuse.json": {**app, "extends": "../shared.json"}}, as_json)
+    check("a parent can extend another", json.loads(r.stdout or "{}") == {"P1": "shared", "P2": "mine", "TOKEN": "plain-token", "S": "s", "PORT": "3000"}, r)
+
+    inherits = "envfuse.json, which it extends"
+    for name, files, whys in [
+        ("a config that extends itself", {"apps/web/envfuse.json": {"extends": "../web/./envfuse.json"}}, ["extends goes in a circle"]),
+        ("a longer circle", {"envfuse.json": {"extends": "apps/web/../web/envfuse.json"}}, ["extends goes in a circle", " -> "]),
+        ("a missing parent", {"apps/web/envfuse.json": {"extends": "../nope.json"}}, ["envfuse.json: cannot read ", "nope.json, which it extends"]),
+        ("a parent's missing parent", {"envfuse.json": {"extends": "nope.json"}}, [inherits + ": cannot read ", "nope.json, which it extends"]),
+        ("a parent that isn't JSON", {"envfuse.json": "{"}, [inherits + ": not valid JSON"]),
+        ("a parent with an unknown key", {"envfuse.json": {**root, "sources": {}}}, [inherits + ': config: unknown key "sources"']),
+        ("a parent with no env", {"envfuse.json": {}}, [inherits + ": config needs an env object"]),
+        ("an unknown var in a parent's entry", {"envfuse.json": {"env": {"A": {"default": "{nope}"}}}}, ["env.A (in ", 'envfuse.json): unknown var "nope"']),
+        ("a parent's var with the wrong type", {"envfuse.json": {**root, "vars": {**root["vars"], "n": {"type": "number", "from": [{"value": "x"}]}}}}, ['var "n" must be a number (declared in ', "envfuse.json)"]),
+    ]:
+        r = go({**tree, **files}, ["check"])
+        check(f"extends: {name}", r.returncode == 1 and r.stdout == "" and all(w in r.stderr for w in whys), r)
+    r = go({**tree, "apps/web/envfuse.json": {**app, "env": {"OWN": {"default": "{nope}"}}}}, ["check"])
+    check("extends: a config's own mistake isn't put on its parent", r.returncode == 1 and 'env.OWN: unknown var "nope"' in r.stderr and "extends" not in r.stderr, r)
+    if not WINDOWS:
+        h = Home(files={k: json.dumps(v) if isinstance(v, dict) else v for k, v in tree.items()})
+        os.symlink(os.path.join(h.dir, "apps"), os.path.join(h.dir, "apps/web/loop"))
+        with open(os.path.join(h.dir, "apps/web/envfuse.json"), "w") as f:
+            json.dump({"extends": "loop/web/envfuse.json"}, f)
+        r = go({}, ["check"], h=h)
+        check("extends: a circle through a link", r.returncode == 1 and "extends goes in a circle" in r.stderr, r)
+
+
 def schema(go):
     """The schema and the parser must agree. `None` as the reason means the config is fine."""
     out = subprocess.run([BIN, "schema"], capture_output=True, text=True)
@@ -671,6 +744,8 @@ def schema(go):
     for name, conf, ok in [
         ("example", example, True), ("test config", CONFIG, True), ("empty env", {"env": {}}, True),
         ("$schema key", {"$schema": "x", "env": {}}, True), ("no env", {}, False), ("not an object", [], False),
+        ("extends without env", {"extends": "base.json"}, True), ("extends with env", {"extends": "./base.json", "env": {}}, True), ("extends with env list", {"extends": "base.json", "env": []}, False),
+        ("extends empty", {"extends": "", "env": {}}, False), ("extends list", {"extends": ["base.json"], "env": {}}, False), ("extends null", {"extends": None, "env": {}}, False),
         ("unknown key", {"env": {}, "sources": {}}, False), ("env list", {"env": []}, False),
         ("entry with default only", entry({"default": 1.5}), True), ("empty entry", entry({}), False),
         ("optional alone", entry({"optional": True}), False), ("entry typo", entry({"default": "", "optonal": True}), False),
@@ -688,7 +763,7 @@ def schema(go):
         ("var source null", var({"from": [{"value": None}]}), False), ("var source env number", var({"from": [{"env": 1}]}), False),
         ("defaults unknown", {"defaults": {"s3": {}}, "env": {}}, False), ("region number", {"defaults": {"ssm": {"region": 1}}, "env": {}}, False),
     ]:
-        r = go(conf, ["--var", "env=dev", "--", "true"] if "{env}" in json.dumps(conf) else ["--", "true"])
+        r = go(conf, ["--var", "env=dev", "--", "true"] if "{env}" in json.dumps(conf) else ["--", "true"], files={"base.json": '{"env":{}}'})
         if conf is example:
             x = go(conf, ["--", "env"])
             got = dict(l.split("=", 1) for l in x.stdout.splitlines() if l.split("=")[0] in example["env"])
