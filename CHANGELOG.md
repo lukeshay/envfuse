@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 (2026-12-30)
+
+### Features
+
+- store every value in a .env file with set --from (#29) ([23373c9](https://github.com/lukeshay/envfuse/commit/23373c9f1b6dd3922e0615ff8e30e08091758e1d))
+- check a config without AWS with check --offline (#25) ([91a4b77](https://github.com/lukeshay/envfuse/commit/91a4b77bec8a1e0ad7dae44f30e858da73b18da7))
+- let the config win over the environment with --override (#24) ([a63b0cf](https://github.com/lukeshay/envfuse/commit/a63b0cff1a2585eb94b4e0f70efdaaa95d5f6b89))
+- share config between folders with extends (#26) ([a2d72ec](https://github.com/lukeshay/envfuse/commit/a2d72ec5efeb6b44cd8276b62662e3144eb57166))
+- load every parameter under an SSM path (#27) ([e3daa3c](https://github.com/lukeshay/envfuse/commit/e3daa3cf875890b86f598f6e6d2c79e9d0c2caf4))
+- export to later steps of a GitHub Actions job (#28) ([c90e6ae](https://github.com/lukeshay/envfuse/commit/c90e6ae2232ec657485684e15d175d1cca40fc63))
+
+### Other changes
+
+- upgrade Blood to 0.0.27 (#22) ([b8becc2](https://github.com/lukeshay/envfuse/commit/b8becc25d86d9cc18bcd0b1f162b4c0a80b75d5e))
+
+[All changes](https://github.com/lukeshay/envfuse/compare/v0.4.0...v0.5.0)
+
 ## 0.4.0 (2026-12-28)
 
 ### Features

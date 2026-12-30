@@ -1,6 +1,6 @@
 Package {
     name: "envfuse"
-    version: "0.4.0"
+    version: "0.5.0"
     entry: "envfuse.main"
     toolchain: "0.0.27"
     src: "src"
