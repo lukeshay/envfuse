@@ -1,0 +1,43 @@
+/// `envfuse export --format github`: the format of the file that `$GITHUB_ENV` names, which sets
+/// variables for the later steps of a job.
+namespace envfuse
+
+/// GitHub ignores attempts to change these. Other GITHUB_ names, such as GITHUB_TOKEN, can be set.
+priv const GITHUB_DEFAULTS: str = """
+ACTION ACTIONS ACTION_PATH ACTION_REF ACTION_REPOSITORY ACTOR ACTOR_ID API_URL BASE_REF ENV
+EVENT_NAME EVENT_PATH GRAPHQL_URL HEAD_REF JOB OUTPUT PATH REF REF_NAME REF_PROTECTED REF_TYPE
+REPOSITORY REPOSITORY_ID REPOSITORY_OWNER REPOSITORY_OWNER_ID RETENTION_DAYS RUN_ATTEMPT RUN_ID
+RUN_NUMBER SERVER_URL SHA STATE STEP_SUMMARY TRIGGERING_ACTOR WORKFLOW WORKFLOW_REF WORKFLOW_SHA
+WORKSPACE
+"""
+
+priv const RUNNER_DEFAULTS: str = "ARCH DEBUG ENVIRONMENT NAME OS TEMP TOOL_CACHE"
+
+/// Whoever can guess this could end a value early and set other variables.
+pub fn github_delimiter() -> str needs { std.sys.Random } fails { Error } {
+    let id = std.Uuid.v4() ?? fail err("no system randomness")
+    "envfuse_${id.text()}"
+}
+
+/// One variable. The line break before the last delimiter isn't part of the value, so one that ends
+/// with a line break keeps it.
+pub fn github_block(name: str, value: str, delimiter: str) -> str fails { Error } {
+    if std.text.ascii_lower_str(name) == "node_options" { fail err("GitHub doesn't let a step set $name for later steps") }
+    if is_github_default(name) { fail err("$name can't be exported in this format, as GitHub sets it itself") }
+    // On Windows the runner takes \r\n as a line break too, so a \r might be lost.
+    if value.contains("\r") { fail err("the value of $name has a carriage return, which GitHub's environment file can't hold reliably; run your command with envfuse instead") }
+    if value.contains(delimiter) { fail err("the value of $name contains the delimiter; try again") }
+    "$name<<$delimiter\n$value\n$delimiter\n"
+}
+
+priv fn is_github_default(name: str) -> bool {
+    // Windows ignores case in names.
+    let lower = std.text.ascii_lower_str(name)
+    for known in [("github_", GITHUB_DEFAULTS), ("runner_", RUNNER_DEFAULTS)] {
+        if !lower.starts_with(known.0) { continue }
+        for word in std.text.ascii_lower_str(known.1).replace("\n", " ").split(" ") {
+            if !word.is_empty() && lower == "${known.0}$word" { return true }
+        }
+    }
+    false
+}

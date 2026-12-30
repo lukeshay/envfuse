@@ -68,7 +68,7 @@ pub fn target(entries: Vec<EnvEntry>, name: str, vars: Map<str, Var>) -> Ref fai
     for e in entries {
         if e.name != name { continue }
         let from = e.from.clone() ?? fail err("env.$name has no from, so there's nowhere to set it")
-        let r = try { parse_ref(render(from, vars)?)? } catch { Error { msg } => fail err("env.$name: $msg") }
+        let r = try { parse_ref(render(from, vars)?)? } catch { Error { msg } => fail err("${e.label()}: $msg") }
         if r.name.starts_with("arn:") { fail err("env.$name uses an ARN, so it can't be set") }
         if r.source == .Ssm && r.name.contains(":") { fail err("env.$name is pinned to a version or label (ssm://${r.name}), so it can't be set") }
         return r

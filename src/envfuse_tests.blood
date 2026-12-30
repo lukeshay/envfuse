@@ -66,6 +66,38 @@ test "sources are parsed from their URI" {
     for bad in ["secretsmanager://", "secretsmanager://#k", "secretsmanager://a#", "ssm://", "/a", "vault://a"] { assert (try parse_ref(bad)).is_err() }
 }
 
+test "a path has to be exact" {
+    assert parse_path("ssm:///app/dev/*")? == "/app/dev"
+    assert parse_path("ssm:///a/*")? == "/a"
+    for bad in [
+        "ssm:///*", "ssm:////*", "ssm:///a//*", "ssm:////a/*", "ssm:///a/b", "ssm:///a*", "ssm:///a/*/*", "ssm:///*/a/*", "ssm:///a/*:3", "ssm://a/*",
+        "secretsmanager:///a/*", "/a/*", "", "ssm://", "ssm:///",
+    ] { assert (try parse_path(bad)).is_err() }
+    let v = vars_of([("env", .String, ""), ("star", .String, "*")])?
+    for bad in ["ssm:///{env}/*", "ssm:///app/{env}/*", "ssm:///{star}/*"] { assert (try parse_path(render(bad, v)?)).is_err() }
+}
+
+test "* belongs in envFrom" {
+    for bad in ["ssm:///app/*", "ssm:///a*b"] {
+        try { let _ = parse_ref(bad)?; assert false } catch { Error { msg } => { assert msg.contains("envFrom") } }
+    }
+    assert parse_ref("secretsmanager://a#*")?.key == .Some("*")
+}
+
+test "paths that aren't included are never looked at" {
+    let conf = Config.parse("{\"envFrom\":[{\"from\":\"{nope}\",\"include\":\"{ci}\"},{\"from\":\"ssm:///b/*\",\"optional\":\"{!ci}\"}],\"env\":{}}")?
+    let wants = plan_paths(conf.paths, vars_of([("ci", .Boolean, "no")])?)?
+    assert wants.len() == 1 && wants[0].at == "envFrom[1]" && wants[0].path == "/b" && wants[0].optional
+    assert (try plan_paths(conf.paths, vars_of([("ci", .Boolean, "yes")])?)).is_err()
+}
+
+test "env wins over paths, and later paths over earlier ones" {
+    let conf = Config.parse("{\"env\":{\"MINE\":\"ssm:///x\",\"OFF\":{\"default\":1,\"include\":false}}}")?
+    let listed: Vec<(str, str)> = [("A", "/1/A"), ("MINE", "/1/MINE"), ("B", "/1/B"), ("OFF", "/2/OFF"), ("A", "/2/A")]
+    assert pick(listed, conf.env)? == [("A", "/2/A"), ("B", "/1/B")]
+    assert (try pick([("", "/1/")], conf.env)).is_err()
+}
+
 test "a secret's keys are read as text" {
     let text = "{\"s\":\"a\\nb\",\"n\":1.50,\"b\":false,\"o\":{\"x\":[1]},\"z\":null,\"e\":\"\"}"
     for want in [("s", "a\nb"), ("n", "1.50"), ("b", "false"), ("o", "{\"x\":[1]}"), ("e", "")] {
@@ -128,19 +160,67 @@ test "--override needs something to load" {
     assert (try parse_args(["--override", "set", "A"])).is_err()
 }
 
+test "a config's own entries replace the ones it inherits" {
+    let parent = Config.parse("{\"extends\":\"../base.json\",\"vars\":{\"env\":{\"type\":\"number\",\"from\":[{\"value\":1}]},\"x\":{}},\"env\":{\"A\":\"ssm:///a\",\"B\":{\"from\":\"ssm:///b\",\"optional\":true},\"C\":\"ssm:///c\"}}")?
+    let child = Config.parse("{\"extends\":\"../envfuse.json\",\"vars\":{\"y\":{},\"env\":{}},\"env\":{\"D\":\"ssm:///d\",\"B\":{\"default\":\"b\"}}}")?
+    let both = merge(parent, child)
+    assert both.extends == .Some("../base.json")
+    let names: Vec<str> = []
+    for v in both.vars { names.push(v.name.clone()) }
+    for e in both.env { names.push(e.name.clone()) }
+    assert names == ["env", "x", "y", "A", "B", "C", "D"]
+    // The whole entry is replaced, not just the keys that both have.
+    assert both.vars[0].kind == .String && both.vars[0].from.is_empty()
+    assert both.env[1].from.is_none() && both.env[1].fallback == .Some("b") && both.env[1].optional is .Fixed(false)
+}
+
+test "each source's defaults are inherited separately" {
+    let parent = Config.parse("{\"defaults\":{\"ssm\":{\"region\":\"p1\"},\"secretsmanager\":{\"region\":\"p2\"}},\"env\":{}}")?
+    let child = Config.parse("{\"extends\":\"p\",\"defaults\":{\"ssm\":{\"region\":\"c1\"},\"secretsmanager\":{}}}")?
+    let both = merge(parent, child)
+    assert both.regions.ssm == .Some("c1") && both.regions.secrets == .Some("p2") && both.extends.is_none()
+}
+
+test "env is only optional with extends" {
+    assert Config.parse("{\"extends\":\"a.json\"}")?.env.is_empty()
+    for bad in ["{}", "{\"extends\":\"\"}", "{\"extends\":[\"a\"]}", "{\"extends\":null,\"env\":{}}"] { assert (try Config.parse(bad)).is_err() }
+}
+
 test "exports are quoted for each format" {
-    assert format_env([("A", "x y"), ("B", "it's $$5")], .Shell)? == "export A='x y'\nexport B='it'\\''s $$5'\n"
-    assert format_env([("A", " \"x\" $$y #")], .Docker)? == "A= \"x\" $$y #\n"
-    assert format_env([("A", "a\n$$b\"\\n"), ("B", "it's")], .Dotenv)? == "A='a\n$$b\"\\n'\nB=\"it's\"\n"
-    assert format_env([("A-B", "a\n\"'\\")], .Json)? == "{\n  \"A-B\": \"a\\n\\\"'\\\\\"\n}\n"
+    provide { std.sys.Host } {
+        assert format_env([("A", "x y"), ("B", "it's $$5")], .Shell)? == "export A='x y'\nexport B='it'\\''s $$5'\n"
+        assert format_env([("A", " \"x\" $$y #")], .Docker)? == "A= \"x\" $$y #\n"
+        assert format_env([("A", "a\n$$b\"\\n"), ("B", "it's")], .Dotenv)? == "A='a\n$$b\"\\n'\nB=\"it's\"\n"
+        assert format_env([("A-B", "a\n\"'\\")], .Json)? == "{\n  \"A-B\": \"a\\n\\\"'\\\\\"\n}\n"
+    }
 }
 
 test "exports refuse what a format can't hold" {
-    for bad in ["it's $$5", "it's \"x\"", "it's\\", "a\\", "a\\\\b", "a\r\nb", "$${B}"] { assert (try format_env([("A", bad.clone())], .Dotenv)).is_err() }
-    for bad in ["a\nb", "a\rb"] { assert (try format_env([("A", bad.clone())], .Docker)).is_err() }
-    for f in [Format.Dotenv, Format.Docker, Format.Shell] {
-        for bad in ["A-B", "1A", "", "A;id", "A B"] { assert (try format_env([(bad.clone(), "x")], f)).is_err() }
-        assert (try format_env([("A", "a\0b")], f)).is_err()
+    provide { std.sys.Host } {
+        for bad in ["it's $$5", "it's \"x\"", "it's\\", "a\\", "a\\\\b", "a\r\nb", "$${B}"] { assert (try format_env([("A", bad.clone())], .Dotenv)).is_err() }
+        for bad in ["a\nb", "a\rb"] { assert (try format_env([("A", bad.clone())], .Docker)).is_err() }
+        for f in [Format.Dotenv, Format.Docker, Format.Github, Format.Shell] {
+            for bad in ["A-B", "1A", "", "A;id", "A B"] { assert (try format_env([(bad.clone(), "x")], f)).is_err() }
+            assert (try format_env([("A", "a\0b")], f)).is_err()
+        }
+    }
+}
+
+test "GitHub's format keeps a value's line breaks" {
+    assert github_block("A", "x", "END")? == "A<<END\nx\nEND\n"
+    assert github_block("A", "", "END")? == "A<<END\n\nEND\n"
+    assert github_block("A", "\na=b\n", "END")? == "A<<END\n\na=b\n\nEND\n"
+    assert github_block("GITHUB_TOKEN", "é%0A'\"", "END")? == "GITHUB_TOKEN<<END\né%0A'\"\nEND\n"
+}
+
+test "GitHub's format refuses what it can't set" {
+    for bad in ["NODE_OPTIONS", "node_options", "GITHUB_ACTION", "GITHUB_ENV", "GITHUB_WORKSPACE", "GITHUB_SHA", "RUNNER_ARCH", "RUNNER_TOOL_CACHE", "Runner_Os"] { assert (try github_block(bad, "x", "END")).is_err() }
+    for bad in ["a\r\nb", "a\rb", "a\r", "a\nEND\nPATH=/evil", "xENDx"] { assert (try github_block("A", bad, "END")).is_err() }
+}
+
+test "GitHub's delimiter is never the same twice" {
+    provide { std.sys.Host } {
+        assert github_delimiter()? != github_delimiter()?
     }
 }
 

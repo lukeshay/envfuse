@@ -25,8 +25,8 @@ Options:
   -c, --config <path>    Config file (default: envfuse.json here or in a parent folder)
       --var <name=value> Set a var declared in the config; repeatable
       --profile <name>   AWS profile
-      --format <format>  With export: dotenv (the default), docker, json or shell
       --override         Fetch variables that are already set too, and replace their values
+      --format <format>  With export: dotenv (the default), docker, github, json or shell
   -y, --yes              With set, don't ask for confirmation
 """
 
@@ -120,10 +120,10 @@ priv fn find_config() -> str needs { std.sys.Fs } fails { Error } {
     }
 }
 
-/// The config with its vars resolved.
+/// The config, with what it extends, and its vars resolved.
 pub fn read_config(path: str, given: Map<str, str>) -> (Config, Map<str, Var>) needs { std.sys.Env, std.sys.Fs } fails { Error } {
-    let conf = Config.parse(std.sys.Fs.read_text(path) ?? fail err("cannot read it"))?
-    let vars = resolve_vars(conf.vars, given, parent_folder(path) ?? ".")?
+    let conf = load_config(path)?
+    let vars = resolve_vars(conf.vars, given)?
     (conf, vars)
 }
 
@@ -131,7 +131,9 @@ pub fn read_config(path: str, given: Map<str, str>) -> (Config, Map<str, Var>) n
 priv fn load(path: str, a: Args) -> Vec<(str, str)> needs { Host } fails { Error } {
     let conf = read_config(path, a.vars)?
     let wants = plan(conf.0.env, conf.1, a.override)?
-    settle(wants, fetch(wants, a.profile, conf.0.regions, in_workflow())?)?
+    let paths = plan_paths(conf.0.paths, conf.1)?
+    let got = fetch(mut wants, paths, mut conf.0.env, a.override, a.profile, conf.0.regions, in_workflow())?
+    settle(wants, got)?
 }
 
 priv fn run() -> u8 needs { Host, std.sys.ProcSys, std.sys.Signals } fails { Error } {

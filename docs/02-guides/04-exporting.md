@@ -26,12 +26,19 @@ Choose one with `--format`:
 |---|---|
 | `dotenv` | `.env` files, including Docker Compose's. The default |
 | `docker` | `docker run --env-file`, which doesn't understand quotes |
+| `github` | [Later steps of a GitHub Actions job](03-github-actions.md#share-variables-with-later-steps) |
 | `json` | Scripts and other programs |
 | `shell` | `eval` in sh, Bash or Zsh |
 
 `json` can hold any value. If another format can't hold one, such as a value with line breaks in `docker`, envfuse stops and names the variable, and prints nothing.
 
 ## Examples
+
+Set the variables for [later steps of a GitHub Actions job](03-github-actions.md#share-variables-with-later-steps):
+
+```bash
+envfuse export --format github >> "$GITHUB_ENV"
+```
 
 Run a container, without saving a file. This needs Bash or Zsh:
 
