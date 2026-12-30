@@ -49,6 +49,8 @@ NODE_ENV      already set
 | `not included` | Its `include` is false |
 | `already set` | It's in your environment, so envfuse leaves it as it is |
 
+Variables from a [path](02-configuration.md#every-parameter-under-a-path) come after those in `env`. A path with no parameters shows as `skipped` or `missing`, under its place in the config, such as `envFrom[0]`.
+
 It exits with 1 if anything is missing or can't be read, so you can use it in CI. It needs the same AWS permissions as running a command.
 
 ## How your command runs

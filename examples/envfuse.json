@@ -22,6 +22,10 @@
     "ssm": { "region": "us-east-1" },
     "secretsmanager": { "region": "us-east-1" }
   },
+  "envFrom": [
+    "ssm:///shared/{env}/*",
+    { "from": "ssm:///shared/ci/*", "include": "{ci}", "optional": true }
+  ],
   "env": {
     "DATABASE_URL": "ssm:///app/{env}/DATABASE_URL",
     "SHARED_API_KEY": "ssm://shared-api-key",
