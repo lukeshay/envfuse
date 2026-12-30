@@ -553,6 +553,7 @@ def cli():
     paths(go)
     checking(go)
     exporting(go)
+    overriding(go)
     exporting_to_github(go)
     starting()
     masking(go)
@@ -613,6 +614,12 @@ def paths(go):
     check("export names a parameter that isn't a plain name", r.returncode == 1 and "api-key can't be exported" in r.stderr and r.stdout == "", r)
     r = go(conf, dump, env={"C": "mine", "GITHUB_ACTIONS": "true"})
     check("only secrets that were used are masked", r.returncode == 0 and sorted(r.stderr.splitlines()) == ["::add-mask::two-b", "::add-mask::value-1"], r)
+    r = go(conf, ["--override", *dump], env={"C": "mine", "A": "mine", "PLAIN": "mine"})
+    check("--override covers what came from a path", got(r, "A", "C", "PLAIN") == {"A": "mine", "C": "two-c", "PLAIN": "one-plain"}, r)
+    r = go(conf, ["--override", "export", "--format", "json"], env={"C": "mine"})
+    check("and export --override does too", json.loads(r.stdout or "{}").get("C") == "two-c", r)
+    r = go(conf, ["--override", "check"], env={"C": "mine"})
+    check("and check --override", re.search(r"^C +found +ssm:///two/C$", r.stdout, re.M), r)
     r = go(conf, ["set", "B", "v", "-y"])
     check("set only takes names in env", r.returncode == 1 and "B is not in env" in r.stderr, r)
     r = go({"env": {"A": "ssm:///one/*"}}, ["--", "true"])
@@ -660,6 +667,41 @@ def exporting(go):
     check("docker values aren't quoted", r.stdout == f"MINE=mine\nP1=value-1\nTRICKY=a b\nDB_PASS={want['DB_PASS']}\n", r)
     r = go(conf, ["export"])
     check("export fails if a value is missing", r.returncode == 1 and r.stdout == "" and "MINE (ssm:///nope)" in r.stderr, r)
+
+
+def overriding(go):
+    s = {"from": "ssm:///nope"}
+    conf = {"env": {"P1": "ssm:///app/dev/P1", "TOKEN": "secretsmanager://app/dev/token", "LEVEL": {**s, "default": "info"}, "PORT": {"default": 1},
+                    "KEPT": {**s, "optional": True}, "NONE": {**s, "optional": True}, "OFF": {"from": "ssm:///app/dev/P1", "include": False}}}
+    # Windows ignores the case of a name, so the value to replace may be under another spelling.
+    mine = {"p1" if WINDOWS else "P1": "mine", **{k: "mine" for k in ("TOKEN", "LEVEL", "PORT", "KEPT", "OFF")}}
+    want = {"P1": "value-1", "TOKEN": "plain-token", "LEVEL": "info", "PORT": "1", "KEPT": "mine"}
+    dump = ["--", sys.executable, "-c", "import os, json; print(json.dumps({k: os.environ.get(k) for k in " + repr([*conf["env"]]) + "}))"]
+    log.clear()
+    r = go({"env": {k: v for k, v in conf["env"].items() if k != "NONE"}}, dump, env=mine)
+    check("without --override, nothing already set is fetched", json.loads(r.stdout or "{}") == {**{k: "mine" for k in conf["env"]}, "NONE": None} and log == [], (r, log))
+    r = go(conf, ["--override", *dump], env=mine)
+    check("--override replaces what's already set", json.loads(r.stdout or "{}") == {**want, "NONE": None, "OFF": "mine"}, r)
+    if not WINDOWS:
+        r = go(conf, ["--override", "--", "sh", "-c", "env | grep -c ^P1="], env=mine)
+        check("a replaced variable is only there once", r.stdout == "1\n", r)
+    r = go(conf, ["export", "--override", "--format", "json"], env=mine)
+    check("export --override prints the config's values", list(json.loads(r.stdout or "{}").items()) == list(want.items()), r)
+    r = go(conf, ["--override", "check"], env=mine)
+    check("check --override looks everything up", r.returncode == 0 and [l.split(maxsplit=1) for l in r.stdout.splitlines()] == [
+        ["P1", "found         ssm:///app/dev/P1"], ["TOKEN", "found         secretsmanager://app/dev/token"], ["LEVEL", "default       ssm:///nope"], ["PORT", "default"],
+        ["KEPT", "already set   ssm:///nope"], ["NONE", "skipped       ssm:///nope"], ["OFF", "not included"]], r)
+    check("check --override never shows a value", not any(v in r.stdout + r.stderr for v in ("mine", "value-1", "plain-token")), r)
+    r = go(conf, ["--override", "--", "true"], env={**mine, "GITHUB_ACTIONS": "true"})
+    check("--override masks only what it fetched", r.returncode == 0 and r.stderr.splitlines() == ["::add-mask::value-1", "::add-mask::plain-token"], r)
+    for args in (["--", "true"], ["check"], ["export"]):
+        r = go({"env": {"A": s}}, ["--override", *args], env={"A": "hunter2"})
+        check(f"--override {args[0]} fails if a required value is missing", r.returncode == 1 and "A (ssm:///nope)" in r.stderr and "hunter2" not in r.stdout + r.stderr, r)
+    r = go({"vars": {"env": {"from": [{"env": "STAGE"}]}}, "env": {"STAGE": {"default": "new"}, "A": {"default": "{env}"}}}, ["--override", "export"], env={"STAGE": "old"})
+    check("--override doesn't change vars", r.stdout == "STAGE='new'\nA='old'\n", r)
+    for args in (["set", "P1", "x"], ["init"], ["schema"], ["update"], ["version"]):
+        r = go(conf, ["--override", *args])
+        check(f"--override {args[0]} is refused", r.returncode == 1 and r.stdout == "" and "--override only works with" in r.stderr, r)
 
 
 def read_github_env(data):

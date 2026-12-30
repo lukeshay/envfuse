@@ -16,7 +16,7 @@ LOG_LEVEL='info'
 > [!CAUTION]
 > This prints your secrets. If you save them to a file, keep it out of Git and delete it when you're done.
 
-It prints what your command would see. That includes variables that are already set in your environment, with the values they have there.
+It prints what your command would see. That includes variables that are already set in your environment, with the values they have there. Add `--override` to [use the config's values instead](../01-basics/02-configuration.md#variables-that-are-already-set).
 
 ## Formats
 

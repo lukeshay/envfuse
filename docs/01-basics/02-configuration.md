@@ -42,7 +42,15 @@ Each value is either where to find it, or an object:
 
 `optional` and `include` take `true`, `false` or a [condition](03-vars.md#expressions).
 
-A variable that's already set in your environment, and not empty, is left as it is and never fetched. With [`envFrom`](#every-parameter-under-a-path) it's also left as it is, but its parameter is still fetched.
+### Variables that are already set
+
+A variable that's already set in your environment, and not empty, is left as it is and never fetched. With [`envFrom`](#every-parameter-under-a-path) it's also left as it is, but its parameter is still fetched. To use the config's values instead, add `--override`:
+
+```bash
+envfuse --override -- npm start
+```
+
+A value that's found, or a `default`, then replaces the one in your environment. If neither exists, an `optional` variable keeps the value it has, and a required one is an error. Variables whose `include` is false are still left alone, and [vars](03-vars.md) can still come from your environment.
 
 ## Sources
 
@@ -87,7 +95,7 @@ An address is `ssm:///`, a path, then `/*`. An item can also be an object with `
 
 If more than one place has a variable, the first of these wins:
 
-1. Your environment, if it's already set and not empty
+1. Your environment, if it's already set and not empty. With [`--override`](#variables-that-are-already-set), this comes last
 2. `env`. To leave a variable out, give it `"include": false` there, with any `from` or `default`
 3. The last path in `envFrom` that has it
 

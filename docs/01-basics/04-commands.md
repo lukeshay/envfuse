@@ -24,6 +24,7 @@ description: Every envfuse command and option.
 | `-c`, `--config <path>` | Uses this config file. By default, envfuse looks for `envfuse.json` in the current folder, then each parent |
 | `--var <name=value>` | Sets a var that the config declares. Repeat it to set more |
 | `--profile <name>` | Uses this AWS profile, ignoring any AWS credentials in the environment |
+| `--override` | Fetches variables that are [already set](02-configuration.md#variables-that-are-already-set) too, and replaces their values |
 | `--format <format>` | With `export`, one of `dotenv` (the default), `docker`, `github`, `json` or `shell` |
 | `-y`, `--yes` | With `set`, skips the confirmation |
 
@@ -52,6 +53,8 @@ NODE_ENV      already set
 Variables from a [path](02-configuration.md#every-parameter-under-a-path) come after those in `env`. A path with no parameters shows as `skipped` or `missing`, under its place in the config, such as `envFrom[0]`.
 
 It exits with 1 if anything is missing or can't be read, so you can use it in CI. It needs the same AWS permissions as running a command.
+
+With `--override`, variables that are already set are looked up too. `already set` then means that an `optional` one wasn't found, so it keeps the value it has.
 
 ## How your command runs
 

@@ -35,12 +35,12 @@ pub fn plan_paths(items: Vec<PathEntry>, vars: Map<str, Var>) -> Vec<PathWant> f
 
 /// Adds the path as if it were one variable, for reporting it when there's nothing to list.
 pub fn PathWant.add_itself(p: PathWant, mut entries: Vec<EnvEntry>, mut wants: Vec<Want>) needs { std.sys.Env } {
-    add_want(p.at, "${p.path}/*", p.optional, mut entries, mut wants)
+    add_want(p.at, "${p.path}/*", p.optional, false, mut entries, mut wants)
 }
 
 /// Lists each path, then adds its variables as if `env` had them, along with their values. A path
 /// with no parameters is added as itself, so that it's reported like any other missing value.
-pub fn load_paths(c: Creds, area: str, paths: Vec<PathWant>, mut entries: Vec<EnvEntry>, mut wants: Vec<Want>, mut found: Map<str, str>, mut plain: Vec<str>)
+pub fn load_paths(c: Creds, area: str, paths: Vec<PathWant>, override: bool, mut entries: Vec<EnvEntry>, mut wants: Vec<Want>, mut found: Map<str, str>, mut plain: Vec<str>)
     needs { http.Client, std.sys.Env, std.sys.Clock } fails { Error }
 {
     let listed: Vec<(str, str)> = []
@@ -50,7 +50,7 @@ pub fn load_paths(c: Creds, area: str, paths: Vec<PathWant>, mut entries: Vec<En
         for param in params { listed.push((param[p.path.len() + 1..].clone(), param.clone())) }
     }
     for v in pick(listed, entries)? {
-        add_want(v.0, v.1, false, mut entries, mut wants)
+        add_want(v.0, v.1, false, override, mut entries, mut wants)
     }
 }
 
@@ -72,9 +72,9 @@ pub fn pick(listed: Vec<(str, str)>, entries: Vec<EnvEntry>) -> Vec<(str, str)> 
     out
 }
 
-/// Like `plan`, leaves a variable that's already set out of `wants`.
-priv fn add_want(name: str, param: str, optional: bool, mut entries: Vec<EnvEntry>, mut wants: Vec<Want>) needs { std.sys.Env } {
+/// Like `plan`, leaves a variable that's already set out of `wants`, unless `override` is on.
+priv fn add_want(name: str, param: str, optional: bool, override: bool, mut entries: Vec<EnvEntry>, mut wants: Vec<Want>) needs { std.sys.Env } {
     let ref = Ref { source: .Ssm, name: param.clone(), key: .None }
     entries.push(EnvEntry { name: name.clone(), from: .Some(ref.uri()), include: .Fixed(true), optional: .Fixed(optional), fallback: .None })
-    if std.sys.Env.var_non_empty(name).is_none() { wants.push(Want { env: name.clone(), ref: .Some(ref), optional, fallback: .None }) }
+    if override || std.sys.Env.var_non_empty(name).is_none() { wants.push(Want { env: name.clone(), ref: .Some(ref), optional, fallback: .None }) }
 }

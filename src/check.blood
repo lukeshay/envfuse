@@ -2,7 +2,7 @@
 namespace envfuse
 
 priv fn Outcome.word(o: Outcome) -> str {
-    match o { .Found { .. } => "found", .Default { .. } => "default", .Skipped => "skipped", .Missing => "missing" }
+    match o { .Found { .. } => "found", .Default { .. } => "default", .Kept { .. } => "already set", .Skipped => "skipped", .Missing => "missing" }
 }
 
 priv fn padded(text: str, width: u64) -> str {
@@ -34,11 +34,11 @@ pub fn report(entries: Vec<EnvEntry>, wants: Vec<Want>, taken: Vec<str>, got: Ma
 /// Fails if running a command would.
 pub fn check_env(path: str, a: Args) needs { Host } fails { Error } {
     let conf = read_config(path, a.vars)?
-    let wants = plan(conf.0.env, conf.1)?
+    let wants = plan(conf.0.env, conf.1, a.override)?
     let paths = plan_paths(conf.0.paths, conf.1)?
-    let got = fetch(mut wants, paths, mut conf.0.env, a.profile, conf.0.regions, false)?
+    let got = fetch(mut wants, paths, mut conf.0.env, a.override, a.profile, conf.0.regions, false)?
     let taken: Vec<str> = []
-    for e in conf.0.env { if std.sys.Env.var_non_empty(e.name).is_some() { taken.push(e.name.clone()) } }
+    if !a.override { for e in conf.0.env { if std.sys.Env.var_non_empty(e.name).is_some() { taken.push(e.name.clone()) } } }
     std.sys.Stdio.write_out(report(conf.0.env, wants, taken, got)) ?? ()
     let _ = settle(wants, got)?
 }
