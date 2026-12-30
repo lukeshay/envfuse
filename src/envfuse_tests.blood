@@ -160,6 +160,23 @@ test "--override needs something to load" {
     assert (try parse_args(["--override", "set", "A"])).is_err()
 }
 
+test "an offline check doesn't guess what a source has" {
+    let conf = Config.parse("{\"env\":{\"A\":\"ssm:///a\",\"LONG\":{\"from\":\"secretsmanager://b#k\",\"default\":\"secret\"},\"C\":{\"from\":\"ssm:///c\",\"optional\":true},\"D\":{\"default\":1},\"E\":\"ssm:///e\",\"F\":\"ssm:///f\"}}")?
+    let wants: Vec<Want> = [
+        Want { env: "A", ref: .Some(parse_ref("ssm:///a")?), optional: false, fallback: .None },
+        Want { env: "LONG", ref: .Some(parse_ref("secretsmanager://b#k")?), optional: false, fallback: .Some("secret") },
+        Want { env: "C", ref: .Some(parse_ref("ssm:///c")?), optional: true, fallback: .None },
+        Want { env: "D", ref: .None, optional: false, fallback: .Some("1") },
+    ]
+    assert report_offline(conf.env, wants, ["E"]) == "A     not checked   ssm:///a\nLONG  not checked   secretsmanager://b#k\nC     not checked   ssm:///c\nD     default\nE     already set\nF     not included\n"
+}
+
+test "--offline needs check" {
+    assert parse_args(["check", "--offline"])?.offline && parse_args(["--offline", "check"])?.offline
+    assert !parse_args(["check"])?.offline
+    for line in ["--offline -- x", "export --offline", "set K --offline", "--offline"] { assert (try parse_args(line.split(" "))).is_err() }
+}
+
 test "a config's own entries replace the ones it inherits" {
     let parent = Config.parse("{\"extends\":\"../base.json\",\"vars\":{\"env\":{\"type\":\"number\",\"from\":[{\"value\":1}]},\"x\":{}},\"env\":{\"A\":\"ssm:///a\",\"B\":{\"from\":\"ssm:///b\",\"optional\":true},\"C\":\"ssm:///c\"}}")?
     let child = Config.parse("{\"extends\":\"../envfuse.json\",\"vars\":{\"y\":{},\"env\":{}},\"env\":{\"D\":\"ssm:///d\",\"B\":{\"default\":\"b\"}}}")?

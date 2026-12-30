@@ -24,6 +24,28 @@ steps:
 
 The action installs the version you pin it to. Set its `version` input to install another one, or `latest`.
 
+## Check pull requests
+
+Pull requests from forks can't sign in to AWS. [`check --offline`](../01-basics/04-commands.md#check-without-aws) finds mistakes in your config without it. Run it once for each environment:
+
+```yaml title=".github/workflows/check.yml" {14-15}
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: lukeshay/envfuse@v0.2.0
+        with:
+          version: latest
+      - run: envfuse --var env=dev check --offline
+      - run: envfuse --var env=prod check --offline
+```
+
 ## Share variables with later steps
 
 If envfuse can't run the command that needs the variables, such as when it's inside another action, set them for the rest of the job:
