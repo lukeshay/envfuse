@@ -29,7 +29,7 @@ The links below go to the Markdown of each page. Its HTML is at the same address
 
 ## Guides
 
-- [Setting Values](https://lukeshay.github.io/envfuse/guides/setting-values.md): Store a secret with envfuse set.
+- [Setting Values](https://lukeshay.github.io/envfuse/guides/setting-values.md): Store a secret, or a whole .env file, with envfuse set.
 - [AWS](https://lukeshay.github.io/envfuse/guides/aws.md): The permissions, region and credentials that envfuse uses.
 - [GitHub Actions](https://lukeshay.github.io/envfuse/guides/github-actions.md): Load secrets in a workflow.
 - [Exporting Values](https://lukeshay.github.io/envfuse/guides/exporting.md): Print your variables for tools that envfuse can't start.

@@ -86,7 +86,15 @@ If your project has a `.env` file, give it to `envfuse init`:
 envfuse init .env
 ```
 
-This creates an `envfuse.json` that reads each of its variables from SSM, at `/<folder>/{env}/<NAME>`. It only copies the names, never the values. For anything that isn't a secret, replace the address with `{ "default": "..." }`. Then [store the secrets](../02-guides/01-setting-values.md).
+This creates an `envfuse.json` that reads each of its variables from SSM, at `/<folder>/{env}/<NAME>`. It only copies the names, never the values. For anything that isn't a secret, replace the address with `{ "default": "..." }`.
+
+Then store the values where `envfuse.json` now points:
+
+```sh
+envfuse set --from .env
+```
+
+It shows where each one goes and asks before it stores them. Delete the `.env` file afterwards, as it still has your secrets in it. See [Setting Values](../02-guides/01-setting-values.md#set-everything-in-a-env-file).
 
 ## Next steps
 

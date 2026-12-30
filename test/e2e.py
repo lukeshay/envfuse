@@ -808,7 +808,7 @@ def starting():
     r = run(h, ["init", ".env", "-c", "conf.json"])
     with open(os.path.join(h.dir, "conf.json")) as f:
         text = f.read()
-    check("init takes the names from a .env file, but not the values", r.returncode == 0 and list(json.loads(text)["env"]) == ["P1", "P2"] and "hunter2" not in text + r.stdout, (r, text))
+    check("init takes the names from a .env file, but not the values", r.returncode == 0 and list(json.loads(text)["env"]) == ["P1", "P2"] and "hunter2" not in text + r.stdout and "`envfuse set --from .env`" in r.stdout, (r, text))
     with open(os.path.join(h.dir, "conf.json"), "w") as f:
         f.write(re.sub("ssm:///[^/]+/", "ssm:///app/", text))
     r = run(h, ["-c", "conf.json", "--", "printenv", "P2"], ENV)
@@ -1008,15 +1008,15 @@ def setting():
     conf = {"vars": {"env": {"from": [{"env": "ENVIRONMENT"}, {"value": "dev"}]}}, "defaults": {"ssm": {"region": "us-east-1"}},
             "env": {"NEW": {"from": "ssm:///app/{env}/NEW", "include": False}, "CUSTOM": "ssm:///app/{env}/CUSTOM", "PLAIN": "ssm:///app/{env}/PLAIN",
                     "PINNED": "ssm:///app/PINNED:3", "ARN": "ssm://arn:aws:ssm:us-east-1:123456789012:parameter/x", "FIXED": {"default": "x"},
-                    "SECRET": "secretsmanager://app/{env}/token", "NEW_SECRET": "secretsmanager://app/{env}/new", "DB_PASS": "secretsmanager://app/{env}/db#password",
+                    "SECRET": "secretsmanager://app/{env}/token", "NEW_TOO": "ssm:///app/{env}/NEW", "NEW_SECRET": "secretsmanager://app/{env}/new", "DB_PASS": "secretsmanager://app/{env}/db#password",
                     "DB_NAME": "secretsmanager://app/{env}/db#name", "NEW_KEY": "secretsmanager://app/{env}/new#k", "PLAIN_KEY": "secretsmanager://app/{env}/token#k", "SECRET_ARN": "secretsmanager://" + SECRET_ARN}}
 
-    def home():
-        return Home(files={"conf.json": json.dumps(conf)})
+    def home(dotenv=""):
+        return Home(files={"conf.json": json.dumps(conf), ".env": dotenv})
 
-    def put(args, env=None, **kw):
+    def put(args, env=None, dotenv="", **kw):
         puts.clear()
-        return run(home(), ["-c", "conf.json", *args], {**ENV, **(env or {})}, **{"input": "", **kw})
+        return run(home(dotenv), ["-c", "conf.json", *args], {**ENV, **(env or {})}, **{"input": "", **kw})
 
     new = {"Name": "/app/dev/NEW", "Value": "v", "Overwrite": True, "Type": "SecureString"}
     r = put(["set", "NEW", "v", "--yes"])
@@ -1068,15 +1068,49 @@ def setting():
     for name in ("SECRET", "DB_PASS"):
         r = put(["set", name, 'refused"', "-y"])
         check(f"an error never shows the value of {name}", r.returncode == 1 and "PutSecretValue refused the value" in r.stderr and 'refused\\"' not in r.stderr and DB["username"] not in r.stderr, r)
+
+    def fill(dotenv, args=("-y",), **kw):
+        return put(["set", "--from", ".env", *args], dotenv=dotenv, **kw)
+
+    r = fill("# mine\nNEW='hush1'\nCUSTOM=\"hush2\nend\" # note\nDB_PASS=hush3\nSECRET=hush4\nDB_NAME=hush5\nFIXED=hush6\nOTHER=hush7\nARN=hush8\nPINNED=hush9\nPLAIN=\nhush10\n")
+    done = "Set NEW (version 8)\nSet CUSTOM (version 8)\nSet DB_PASS (version version-id)\nSet DB_NAME (version version-id)\nSet SECRET (version version-id)\n"
+    check("set --from stores each value", r.returncode == 0 and r.stdout == done and len(puts) == 4 and puts[0] == {**new, "Value": "hush1"}
+          and (puts[1]["Name"], puts[1]["Value"], puts[1]["KeyId"]) == ("/app/dev/CUSTOM", "hush2\nend", "alias/mine") and puts[3] == {"SecretId": "app/dev/token", "SecretString": "hush4"}, (r, puts))
+    check("and writes the keys of a secret together", len(puts) == 4 and puts[2]["SecretId"] == "app/dev/db" and json.loads(puts[2]["SecretString"]) == {**DB, "password": "hush3", "name": "hush5"}, puts)
+    check("and says what it skips, without any value", "hush" not in r.stderr and all(why in r.stderr for why in (
+        "env.FIXED has no from", "OTHER is not in env", "env.ARN uses an ARN", "env.PINNED is pinned", "PLAIN has no value", "line 13 isn't NAME=value")), r)
+    r = fill("NEW_KEY=v\nNEW=$A ${B}\n")
+    check("set --from creates a secret, and leaves $NAME as it is", puts == [{"Name": "app/dev/new", "SecretString": '{"k":"v"}'}, {**new, "Value": "$A ${B}"}], (r, puts))
+    denied = {"env": {"AWS_ACCESS_KEY_ID": "DENIED", "AWS_SECRET_ACCESS_KEY": "secret-DENIED"}}
+    for name, dotenv, why, kw in [
+        ("nothing to set", "FIXED=hush\n", ".env has nothing to set", {}), ("an empty file", "", ".env has nothing to set", {}),
+        ("a quote that's never closed", 'NEW=hush\nCUSTOM="hush\n', "the value of CUSTOM is never closed", {}),
+        ("a value that's too long", "NEW=hush\nCUSTOM=" + "hush" * 2100, "CUSTOM: the value is over SSM's 8 KB limit", {}),
+        ("keys that are too long together", "NEW=hush\nDB_PASS=" + "hush" * 9000 + "\nDB_NAME=" + "hush" * 9000, "app/dev/db would be over Secrets Manager's 64 KB limit", {}),
+        ("a key of plain text", "NEW=hush\nPLAIN_KEY=hush", "app/dev/token isn't a JSON object", {}),
+        ("a secret and its key", "NEW_SECRET=hush\nNEW_KEY=hush", "NEW_SECRET and NEW_KEY can't be set together", {}),
+        ("different values for one place", "NEW=hush1\nNEW_TOO=hush2", "NEW and NEW_TOO have different values", {}),
+        ("a denied lookup", "NEW=hush", "DescribeParameters failed", denied),
+    ]:
+        r = fill(dotenv, **kw)
+        check(f"set --from refuses {name}", r.returncode == 1 and why in r.stderr and puts == [] and "hush" not in r.stdout + r.stderr, (r, puts))
+    r = fill("NEW=hush\nNEW_TOO=hush\n")
+    check("set --from stores a shared value once", r.returncode == 0 and puts == [{**new, "Value": "hush"}] and "Set NEW_TOO (" in r.stdout, (r, puts))
+    r = fill("NEW=v\nDB_PASS=v2\nDB_NAME=refused\nPLAIN=v3\n")
+    check("set --from says what was stored before a failure", r.returncode == 1 and r.stdout == "Set NEW (version 8)\n" and len(puts) == 2 and "PutSecretValue refused the value\n  already set: NEW\n  not set: DB_PASS, DB_NAME, PLAIN\n" in r.stderr, (r, puts))
+    r = put(["set", "--from", "nope", "-y"])
+    check("set --from refuses a missing file", r.returncode == 1 and "cannot read nope" in r.stderr, r)
+    r = fill("NEW=hush", (), start_new_session=True)
+    check("set --from needs --yes without a terminal", r.returncode == 1 and "add --yes" in r.stderr and puts == [], (r, puts))
     if WINDOWS:
         return
 
-    def ask(args, typed, stdin=None):
+    def ask(args, typed, stdin=None, dotenv=""):
         """Runs in its own terminal, typing each answer once its prompt shows."""
         import pty
 
         puts.clear()
-        h = home()
+        h = home(dotenv)
         pid, fd = pty.fork()
         if pid == 0:
             if stdin is not None:
@@ -1110,6 +1144,27 @@ def setting():
     check("set shows which key it replaces", code == 0 and len(puts) == 1, (code, seen, puts))
     code, seen = ask(["set", "DB_NAME", "v"], [(b"us-west-2, adds a key to the secret\r\n[y/N] ", b"n\n")])
     check("and says when it adds one", code == 1 and puts == [], (code, seen, puts))
+    asked = """Skipping:
+  FIXED_TOO is not in env
+Set 4 variables?
+  DB_PASS
+    secretsmanager://app/dev/db#password
+    us-west-2, replaces the current value
+  DB_NAME
+    secretsmanager://app/dev/db#name
+    us-west-2, adds a key to the secret
+  CUSTOM
+    ssm:///app/dev/CUSTOM
+    us-west-2, replaces version 7
+  NEW
+    ssm:///app/dev/NEW
+    us-west-2, new
+[y/N] """
+    values = "DB_PASS=hush\nCUSTOM=hush\nFIXED_TOO=hush\nDB_NAME=hush\nNEW=hush\n"
+    code, seen = ask(["set", "--from", ".env"], [(b"[y/N] ", b"y\n")], dotenv=values)
+    check("set --from asks once, and shows where each goes", code == 0 and asked in seen and "hush" not in seen and len(puts) == 3, (code, seen, puts))
+    code, seen = ask(["set", "--from", ".env"], [(b"[y/N] ", b"n\n")], dotenv=values)
+    check("and sets nothing without a yes", code == 1 and "Nothing was set." in seen and puts == [], (code, seen, puts))
     code, seen = ask(["set", "NEW"], [(b"Value for NEW: ", b"hush\r"), (b"[y/N] ", b"yes\n")])
     check("set asks for the value without showing it", code == 0 and "hush" not in seen and puts == [{**new, "Value": "hush"}], (code, seen, puts))
     code, seen = ask(["set", "NEW"], [(b"[y/N] ", b"y\n")], stdin=b"piped\n")

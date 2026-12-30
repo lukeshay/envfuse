@@ -9,6 +9,7 @@ description: Every envfuse command and option.
 |---|---|
 | `envfuse [options] -- <command> [args...]` | Loads the variables, then runs the command |
 | `envfuse [options] set <NAME> [value]` | [Stores a value](../02-guides/01-setting-values.md) where `NAME`'s `from` points |
+| `envfuse [options] set --from <file>` | [Stores every value in a `.env` file](../02-guides/01-setting-values.md#set-everything-in-a-env-file) |
 | `envfuse [options] check [--offline]` | [Shows where each variable comes from](#check-your-config), without its value |
 | `envfuse [options] export` | [Prints the variables and their values](../02-guides/04-exporting.md) |
 | `envfuse init [file]` | [Creates `envfuse.json`](01-getting-started.md#start-from-a-env-file), with the names in a `.env` file if you give one |
@@ -27,6 +28,7 @@ description: Every envfuse command and option.
 | `--override` | Fetches variables that are [already set](02-configuration.md#variables-that-are-already-set) too, and replaces their values |
 | `--offline` | With `check`, only [checks the config](#check-without-aws), without contacting AWS |
 | `--format <format>` | With `export`, one of `dotenv` (the default), `docker`, `github`, `json` or `shell` |
+| `--from <file>` | With `set`, the `.env` file to store the values of |
 | `-y`, `--yes` | With `set`, skips the confirmation |
 
 ## Check your config

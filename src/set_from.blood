@@ -1,0 +1,108 @@
+/// `envfuse set --from`: stores every value in a `.env` file.
+namespace envfuse
+
+/// Gives the exit code. Everything that can be checked is checked before the first write.
+pub fn set_from(path: str, a: Args, given: Dotenv) -> u8 needs { Host } fails { Error } {
+    let conf = read_config(path, a.vars)?
+    let skipped: Vec<str> = []
+    let items = settable(conf.0.env, conf.1, given, mut skipped)?
+    if !skipped.is_empty() { std.sys.Stdio.eprintln("Skipping:\n  ${std.text.join(skipped, "\n  ")}") }
+    if items.is_empty() { fail err("${given.file} has nothing to set") }
+    let groups = by_place(items)?
+    let aws = load_aws(a.profile)?
+    let areas: Vec<str> = []
+    for g in groups {
+        let s = g[0].ref.source
+        let area = pick_region(aws, s.scheme(), conf.0.regions.of(s))?
+        check_region(area)?
+        areas.push(area)
+    }
+    let c = find_creds(aws)?
+    let writes: Vec<Write> = []
+    for i in 0..groups.len() { writes.push(look_up(c, areas[i], groups[i])?) }
+    if !a.yes && !confirm(question_all(writes))? {
+        std.sys.Stdio.eprintln("Nothing was set.")
+        return 1
+    }
+    store_all(c, writes)?
+    0
+}
+
+/// The variables that have somewhere to go, in the file's order. Adds why to `skipped` for the rest.
+pub fn settable(entries: Vec<EnvEntry>, vars: Map<str, Var>, given: Dotenv, mut skipped: Vec<str>) -> Vec<Item> fails { Error } {
+    let out: Vec<Item> = []
+    let loose = given.unread.clone()
+    for v in given.vars {
+        let known = false
+        for e in entries { if e.name == v.name { known = true } }
+        // After a line that can't be read, this could be more of a secret that has no quotes, so the
+        // name isn't shown.
+        if !known && loose.contains(v.line - 1) {
+            loose.push(v.line)
+            skipped.push("line ${v.line} is not in env")
+            continue
+        }
+        match find_target(entries, v.name, vars)? {
+            .Nowhere(why) => skipped.push(why.clone()),
+            .At(ref) => {
+                if v.value.is_empty() { skipped.push("${v.name} has no value"); continue }
+                if v.value.len() > ref.source.max_value() { fail err("${v.name}: ${too_long(ref.source)}") }
+                out.push(Item { name: v.name.clone(), ref: ref.clone(), value: v.value.clone() })
+            },
+        }
+    }
+    for n in given.unread { skipped.push("line $n isn't NAME=value") }
+    out
+}
+
+/// Keys of the same secret go together, as each write replaces the whole secret.
+pub fn by_place(items: Vec<Item>) -> Vec<Vec<Item>> fails { Error } {
+    let out: Vec<Vec<Item>> = []
+    for item in items {
+        let found = for i in 0..out.len() {
+            if out[i][0].ref.source != item.ref.source || out[i][0].ref.name != item.ref.name { continue }
+            for other in out[i] { check_together(other, item)? }
+            out[i].push(item.clone())
+            break true
+        } else { false }
+        if !found { out.push([item.clone()]) }
+    }
+    out
+}
+
+/// Two variables that change the same secret.
+priv fn check_together(a: Item, b: Item) fails { Error } {
+    if a.ref.key == b.ref.key {
+        if a.value != b.value { fail err("${a.name} and ${b.name} have different values, but both are kept at ${a.ref.uri()}") }
+    } else if a.ref.key.is_none() || b.ref.key.is_none() {
+        fail err("${a.name} and ${b.name} can't be set together, as one is the whole of a secret and the other is one of its keys (${a.ref.uri()}, ${b.ref.uri()})")
+    }
+}
+
+pub fn question_all(writes: Vec<Write>) -> str {
+    let list = ""
+    let count: u64 = 0
+    for w in writes {
+        for i in 0..w.items.len() {
+            list.push("  ${w.items[i].name}\n    ${w.items[i].ref.uri()}\n    ${w.area}, ${w.now[i]}\n")
+            count += 1
+        }
+    }
+    "Set $count ${if count == 1 { "variable" } else { "variables" }}?\n$list[y/N] "
+}
+
+/// Says what was stored even if one fails, as the earlier ones can't be undone.
+priv fn store_all(c: Creds, writes: Vec<Write>) needs { Host } fails { Error } {
+    let done: Vec<str> = []
+    for i in 0..writes.len() {
+        let version = try { writes[i].store(c)? } catch { Error { msg } => {
+            let left: Vec<str> = []
+            for w in writes.slice(i, writes.len()) { for item in w.items { left.push(item.name.clone()) } }
+            fail err("$msg\n  already set: ${if done.is_empty() { "none" } else { std.text.join(done, ", ") }}\n  not set: ${std.text.join(left, ", ")}")
+        } }
+        for item in writes[i].items {
+            std.sys.Stdio.write_out("Set ${item.name} (version $version)\n") ?? ()
+            done.push(item.name.clone())
+        }
+    }
+}

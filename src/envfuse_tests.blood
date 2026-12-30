@@ -254,6 +254,80 @@ test "names are read from a .env file" {
     assert dotenv_names("").is_empty()
 }
 
+priv fn dotenv_value_of(text: str) -> str fails { Error } {
+    let d = parse_dotenv(".env", "A=$text\nZ=last")?
+    if d.vars.len() != 2 || d.vars[1].value != "last" || !d.unread.is_empty() { fail err("read as something else") }
+    d.vars[0].value.clone()
+}
+
+test "values are read from a .env file" {
+    for want in [
+        ("", ""), ("''", ""), (" x y \t", "x y"), ("p=q=", "p=q="), ("it's", "it's"), ("é", "é"), ("$$B $${B}", "$$B $${B}"), ("{\"a\": 1}", "{\"a\": 1}"),
+        // Comments
+        ("a#b", "a#b"), ("#b", "#b"), ("a #b", "a"), ("a\t# b", "a"), (" # b", ""), ("'a # b' # c", "a # b"), ("\"a\"#c", "a"),
+        // Quotes
+        ("' a\\n$$B \"`'", " a\\n$$B \"`"), ("`it's \"x\"\\t`", "it's \"x\"\\t"), ("'it\\'s'", "it\\'s"), ("'C:\\'", "C:\\"), ("\"'é'\"", "'é'"),
+        ("\"a\\nb\\r\\t\\\"\\\\n\\$$ \\é\"", "a\nb\r\t\"\\n\\$$ \\é"), ("\"end\\\\\"", "end\\"),
+        // Several lines
+        ("'a\n# b\n\nB=c'", "a\n# b\n\nB=c"), ("\"a \r\n b\" # c\r", "a \n b"), ("`\n`", "\n"),
+    ] { assert dotenv_value_of(want.0)? == want.1 }
+}
+
+test "a .env file's last value for a name wins" {
+    let d = parse_dotenv(".env", "\u{FEFF}A=1\r\nexport B = 'x\r\ny'\r\n# C=3\r\n\r\nD\r\nA=2\r\n1E=3")?
+    assert d.vars.len() == 2 && d.vars[0].name == "A" && d.vars[0].value == "2" && d.vars[0].line == 7
+    assert d.vars[1].name == "B" && d.vars[1].value == "x\ny" && d.unread == [6, 8]
+    assert parse_dotenv(".env", "")?.vars.is_empty()
+}
+
+test "a .env file's quotes have to match" {
+    for bad in ["'hush", "\"hush\\\"", "`hush\n'", "\"{\"hush\":1}\"", "'hush' x"] {
+        try { let _ = parse_dotenv(".env", "OK=1\nKEY=$bad\n")? ; assert false } catch { Error { msg } => { assert msg.contains("KEY") && !msg.contains("hush") } }
+    }
+}
+
+test "init and set --from read the same names" {
+    let text = "A=1\nexport B='x\nC=no'\nD=\"a\\\"b\"\nE F=no\n1G=no\n#H=no\nexport =no\nI=\n"
+    let names: Vec<str> = []
+    for v in parse_dotenv(".env", text)?.vars { names.push(v.name.clone()) }
+    assert names == dotenv_names(text) && names == ["A", "B", "D", "I"]
+}
+
+test "--from replaces set's name" {
+    let a = parse_args(["set", "--from", ".env", "-y"])?
+    assert a.set && a.from == .Some(".env") && a.words.is_empty()
+    assert parse_args(["--from=x", "set"])?.from == .Some("x")
+    assert (try parse_args(["set", "--from", ".env", "A"])).is_err()
+    assert (try parse_args(["set", "A", "b", "--from", ".env"])).is_err()
+    assert (try parse_args(["set", "--from"])).is_err()
+    assert (try parse_args(["init", "--from", ".env"])).is_err()
+    assert (try parse_args(["--from", ".env", "--", "x"])).is_err()
+}
+
+test "only variables with somewhere to go are set" {
+    let conf = Config.parse("{\"env\":{\"A\":\"ssm:///a\",\"D\":{\"default\":1},\"P\":\"ssm:///p:3\",\"R\":\"ssm://arn:aws:ssm:us-east-1:1:parameter/x\",\"E\":\"ssm:///e\",\"BAD\":\"ssm:///{nope}\"}}")?
+    let skipped: Vec<str> = []
+    let items = settable(conf.env, Map.new(), parse_dotenv(".env", "R=1\nP=1\nD=1\nE=\nA=1\nX=1\nhush+\nhush=\nhush2=\n")?, mut skipped)?
+    assert items.len() == 1 && items[0].name == "A" && items[0].value == "1" && items[0].ref.uri() == "ssm:///a"
+    assert skipped == [
+        "env.R uses an ARN, so it can't be set", "env.P is pinned to a version or label (ssm:///p:3), so it can't be set", "env.D has no from, so there's nowhere to set it",
+        "E has no value", "X is not in env", "line 8 is not in env", "line 9 is not in env", "line 7 isn't NAME=value",
+    ]
+    assert (try settable(conf.env, Map.new(), parse_dotenv(".env", "BAD=1")?, mut skipped)).is_err()
+}
+
+priv fn item(name: str, uri: str, value: str) -> Item fails { Error } {
+    Item { name: name.clone(), ref: parse_ref(uri)?, value: value.clone() }
+}
+
+test "keys of one secret are set together" {
+    let groups = by_place([item("A", "secretsmanager://s#a", "1")?, item("B", "ssm://s", "2")?, item("C", "secretsmanager://s#c", "3")?, item("D", "secretsmanager://s#a", "1")?])?
+    assert groups.len() == 2 && groups[0].len() == 3 && groups[1].len() == 1 && groups[1][0].name == "B"
+    for bad in [("ssm://s", "ssm://s"), ("secretsmanager://s#a", "secretsmanager://s#a"), ("secretsmanager://s", "secretsmanager://s#a"), ("secretsmanager://s#a", "secretsmanager://s")] {
+        try { let _ = by_place([item("A", bad.0, "hush1")?, item("B", bad.1, "hush2")?])? ; assert false } catch { Error { msg } => { assert msg.contains("A and B") && !msg.contains("hush") } }
+    }
+}
+
 test "a folder's name fits in a parameter's" {
     for want in [("my-app", "my-app"), ("My App (2)", "My-App-2"), ("é", "app"), ("", "app"), ("aws-thing", "app"), ("SSM", "app"), ("a\"b", "a-b")] {
         assert app_name(want.0) == want.1

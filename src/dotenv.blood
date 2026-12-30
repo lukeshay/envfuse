@@ -1,0 +1,119 @@
+/// Reads `.env` files.
+namespace envfuse
+
+pub struct DotenvVar {
+    pub name: str
+    pub value: str
+    pub line: u64
+}
+
+pub struct Dotenv {
+    pub file: str
+    /// Each name once, with its last value.
+    pub vars: Vec<DotenvVar>
+    /// The numbers of the lines that aren't a variable, a comment or blank. Never show the lines
+    /// themselves: they could be the rest of a secret that should have had quotes.
+    pub unread: Vec<u64>
+}
+
+pub fn read_dotenv(file: str) -> Dotenv needs { std.sys.Fs } fails { Error } {
+    let text = std.sys.Fs.read_text(file) ?? fail err("cannot read $file")
+    try { parse_dotenv(file, text)? } catch { Error { msg } => fail err("$file: $msg") }
+}
+
+/// The name that a line sets, if it sets one.
+pub fn dotenv_name(raw: str) -> Option<str> {
+    let line = raw.trim()
+    if line.starts_with("export ") { line = line[7..].trim() }
+    let at = (try line.find("=")).ok() ?? return .None
+    let name = line[0..at].trim()
+    if is_var_name(name) { .Some(name) } else { .None }
+}
+
+/// `$$NAME` is left as it is. An error names the variable, never its value.
+pub fn parse_dotenv(file: str, raw: str) -> Dotenv fails { Error } {
+    let text = raw.replace("\r\n", "\n").replace("\r", "\n")
+    // Some Windows editors start a file with this.
+    if text.starts_with("\u{FEFF}") { text = text[3..].clone() }
+    let out = Dotenv { file: file.clone(), vars: [], unread: [] }
+    let at: u64 = 0
+    let number: u64 = 0
+    while at < text.len() {
+        number += 1
+        let end = line_end(text, at)
+        let line: str = text[at..end].clone()
+        let start = at
+        at = end + 1
+        let name = dotenv_name(line) ?? {
+            if !line.trim().is_empty() && !line.trim().starts_with("#") { out.unread.push(number) }
+            continue
+        }
+        let first = start + (line.find("=") ?? continue) + 1
+        let from = first
+        while from < end && is_blank(text.byte(from)) { from += 1 }
+        if from == end || !is_quote(text.byte(from)) {
+            out.keep(DotenvVar { name, value: unquoted(text[first..end]), line: number })
+            continue
+        }
+        let got = quoted(text, from + 1, text.byte(from)) ?? fail err("the quote that starts the value of $name is never closed")
+        if !ends_line(text, got.1 + 1) { fail err("the value of $name has more text after its closing quote; put a value that has quotes in it in another kind of quote") }
+        out.keep(DotenvVar { name, value: got.0.clone(), line: number })
+        for i in from..got.1 { if text.byte(i) == '\n' { number += 1 } }
+        at = line_end(text, got.1) + 1
+    }
+    out
+}
+
+priv fn Dotenv.keep(mut d: Dotenv, v: DotenvVar) {
+    for i in 0..d.vars.len() {
+        if d.vars[i].name == v.name { d.vars[i] = v.clone(); return }
+    }
+    d.vars.push(v.clone())
+}
+
+priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' }
+
+priv fn is_quote(c: u8) -> bool { c == '\'' || c == '"' || c == '`' }
+
+priv fn line_end(text: str, from: u64) -> u64 { text.find_from("\n", from) ?? text.len() }
+
+/// Whether only a comment can follow.
+priv fn ends_line(text: str, from: u64) -> bool {
+    let rest = text[from..line_end(text, from)].trim()
+    rest.is_empty() || rest.starts_with("#")
+}
+
+/// A comment needs a space before it, so that a password can have a # in it.
+priv fn unquoted(text: str) -> str {
+    for i in 1..text.len() {
+        if text.byte(i) == '#' && is_blank(text.byte(i - 1)) { return text[0..i].trim() }
+    }
+    text.trim()
+}
+
+/// The value whose text starts at `start`, and where its closing quote is.
+priv fn quoted(text: str, start: u64, quote: u8) -> Option<(str, u64)> {
+    let out = ""
+    let from = start
+    let i = start
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '\\' && quote == '"' && i + 1 < text.len() {
+            let real = match text.byte(i + 1) { 'n' => "\n", 'r' => "\r", 't' => "\t", '"' => "\"", '\\' => "\\", _ => "" }
+            if !real.is_empty() {
+                out.push(text[from..i])
+                out.push(real)
+                from = i + 2
+            }
+            i += 2
+            continue
+        }
+        // Like npm's dotenv, 'it\'s' and 'C:\' both work, and both keep the backslash.
+        if c == quote && (quote == '"' || text.byte(i - 1) != '\\' || ends_line(text, i + 1)) {
+            out.push(text[from..i])
+            return .Some((out, i))
+        }
+        i += 1
+    }
+    .None
+}
