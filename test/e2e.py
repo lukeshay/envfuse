@@ -311,7 +311,7 @@ class Home:
 
 
 def run(home, args, env=None, **kw):
-    return subprocess.run([BIN, *args], cwd=home.dir, env=home.env(env or {}), capture_output=True, text=True, timeout=60, **kw)
+    return subprocess.run([BIN, *args], cwd=home.dir, env=home.env(env or {}), capture_output=True, timeout=60, **{"text": True, **kw})
 
 
 failed = 0
@@ -529,6 +529,7 @@ def cli():
         check(f"config: {name}", r.returncode == 1 and why in r.stderr, r)
     checking(go)
     exporting(go)
+    exporting_to_github(go)
     starting()
     masking(go)
     secrets(go)
@@ -577,6 +578,44 @@ def exporting(go):
     check("docker values aren't quoted", r.stdout == f"MINE=mine\nP1=value-1\nTRICKY=a b\nDB_PASS={want['DB_PASS']}\n", r)
     r = go(conf, ["export"])
     check("export fails if a value is missing", r.returncode == 1 and r.stdout == "" and "MINE (ssm:///nope)" in r.stderr, r)
+
+
+def read_github_env(data):
+    """Reads the file that $GITHUB_ENV names, as GitHub documents it: NAME=value, or NAME<<DELIMITER,
+    lines, DELIMITER. Splits on \\n alone, so that a stray \\r shows up."""
+    out, lines = {}, iter(data.decode().split("\n"))
+    for line in lines:
+        name, mark, end = line.partition("<<")
+        if mark and "=" not in name:
+            value = []
+            while (part := next(lines)) != end:
+                value.append(part)
+            out[name] = "\n".join(value)
+        elif line:
+            name, _, out[name] = line.partition("=")
+    return out
+
+
+def exporting_to_github(go):
+    tricky = {"PLAIN": "x", "EMPTY": "", "LINES": "a\nb", "ENDS": "a\n", "ENDS_TWICE": "a\n\n", "STARTS": "\n\na", "ONLY": "\n", "SPACES": " \ta ", "PERCENT": "100%0A%25 %",
+              "QUOTES": "it's \"$HOME\" `id` \\", "UNICODE": "é 日本 \U0001f511 \u2028x", "INJECT": "x\nEVIL=1\nEVIL<<EOF\n1\nEOF", "GITHUB_TOKEN": "t"}
+    github = ["export", "--format", "github"]
+    conf = {"env": {"MINE": "ssm:///nope", "TRICKY": "ssm:///app/dev/TRICKY", "TLS_KEY": "secretsmanager://app/dev/tls-key", **{k: {"default": v} for k, v in tricky.items()}}}
+    want = {"MINE": "mine", "TRICKY": PARAMS["/app/dev/TRICKY"], "TLS_KEY": SECRETS["app/dev/tls-key"], **tricky}
+    # In bytes, as text mode would hide a \\r.
+    r = go(conf, github, env={"MINE": "mine"}, text=False)
+    got = read_github_env(b"OLD=1\n" + r.stdout) if r.returncode == 0 else {}
+    check("GitHub reads the export back", list(got.items()) == [("OLD", "1"), *want.items()], r)
+    check("the export for GitHub has no carriage returns", r.returncode == 0 and b"\r" not in r.stdout, r)
+    again = go(conf, github, env={"MINE": "mine"}, text=False)
+    ends = [set(re.findall(rb"<<(envfuse_[0-9a-f-]{36})\n", x.stdout)) for x in (r, again)]
+    check("each variable has its own delimiter, new on each run", [len(e) for e in ends] == [len(want)] * 2 and not ends[0] & ends[1], ends)
+    r = go({"env": {"TOKEN": "secretsmanager://app/dev/token"}}, github, env={"GITHUB_ACTIONS": "true"})
+    check("the export for GitHub masks, but not in the file", r.stderr == "::add-mask::plain-token\n" and "::add-mask::" not in r.stdout and "plain-token" in r.stdout, r)
+    for name, value, why in [("NODE_OPTIONS", "hunter2", "GitHub doesn't let a step set NODE_OPTIONS"), ("GITHUB_SHA", "hunter2", "GITHUB_SHA can't be exported"),
+                             ("RUNNER_OS", "hunter2", "RUNNER_OS can't be exported"), ("A-B", "hunter2", "A-B can't be exported"), ("CRLF", "hunter2\r\nx", "the value of CRLF has a carriage return")]:
+        r = go({"env": {"FIRST": {"default": "x"}, name: {"default": value}}}, github)
+        check(f"the export for GitHub refuses {name}, and prints nothing", r.returncode == 1 and r.stdout == "" and why in r.stderr and "hunter2" not in r.stderr, r)
 
 
 def starting():
