@@ -11,6 +11,8 @@ pub struct VarDecl {
     pub name: str
     pub kind: VarType
     pub from: Vec<VarSource>
+    /// The config that declares it, if that's one it was inherited from.
+    pub parent: Option<str> = .None
 }
 
 pub enum Flag {
@@ -24,13 +26,29 @@ pub struct EnvEntry {
     pub include: Flag
     pub optional: Flag
     pub fallback: Option<str>
+    /// The config that has it, if that's one it was inherited from.
+    pub parent: Option<str> = .None
+}
+
+/// What errors call it.
+pub fn EnvEntry.label(e: EnvEntry) -> str {
+    if e.parent is .Some(file) { "env.${e.name} (in $file)" } else { "env.${e.name}" }
 }
 
 /// An item of `envFrom`: every parameter under a path.
 pub struct PathEntry {
+    /// Where it is in its config, such as `envFrom[0]`.
+    pub at: str
     pub from: str
     pub include: Flag
     pub optional: Flag
+    /// The config that has it, if that's one it was inherited from.
+    pub parent: Option<str> = .None
+}
+
+/// What errors call it.
+pub fn PathEntry.label(p: PathEntry) -> str {
+    if p.parent is .Some(file) { "${p.at} (in $file)" } else { p.at.clone() }
 }
 
 /// `defaults.<source>.region`
@@ -40,6 +58,7 @@ pub struct Regions {
 }
 
 pub struct Config {
+    pub extends: Option<str>
     pub vars: Vec<VarDecl>
     pub regions: Regions
     pub paths: Vec<PathEntry>
@@ -151,10 +170,10 @@ priv fn parse_entry(name: str, v: std.json.Value) -> EnvEntry fails { Error } {
 }
 
 priv fn parse_path_entry(v: std.json.Value, at: str) -> PathEntry fails { Error } {
-    if v.is_str() { return PathEntry { from: text_of(v, at)?, include: .Fixed(true), optional: .Fixed(false) } }
+    if v.is_str() { return PathEntry { at: at.clone(), from: text_of(v, at)?, include: .Fixed(true), optional: .Fixed(false) } }
     only_keys(v, at, ["from", "include", "optional"])?
     let from = v.get_view("from") ?? fail err("$at needs from")
-    PathEntry { from: text_of(from, "$at.from")?, include: parse_flag(v, "include", at, true)?, optional: parse_flag(v, "optional", at, false)? }
+    PathEntry { at: at.clone(), from: text_of(from, "$at.from")?, include: parse_flag(v, "include", at, true)?, optional: parse_flag(v, "optional", at, false)? }
 }
 
 priv fn parse_region(defaults: std.json.Value, scheme: str) -> Option<str> fails { Error } {
@@ -168,7 +187,13 @@ pub fn Config.parse(text: str) -> Config fails { Error } {
     let root = try { std.json.Value.parse(text)? } catch {
         std.json.Bad { .. } => fail err("not valid JSON"),
     }
-    only_keys(root, "config", ["$$schema", "vars", "defaults", "envFrom", "env"])?
+    only_keys(root, "config", ["$$schema", "extends", "vars", "defaults", "envFrom", "env"])?
+    let extends: Option<str> = .None
+    if root.get_view("extends") is .Some(x) {
+        let file = text_of(x, "extends")?
+        if file.is_empty() { fail err("extends is empty") }
+        extends = .Some(file)
+    }
     let vars: Vec<VarDecl> = []
     if root.get_view("vars") is .Some(v) {
         for name in object_keys(v, "vars")? {
@@ -189,16 +214,17 @@ pub fn Config.parse(text: str) -> Config fails { Error } {
         }
     }
     let env: Vec<EnvEntry> = []
-    let e = root.get_view("env") ?? fail err("config needs an env object")
-    for name in object_keys(e, "env")? {
-        if e.get_view(name) is .Some(item) { env.push(parse_entry(name, item)?) }
-    }
-    Config { vars, regions, paths, env }
+    if root.get_view("env") is .Some(e) {
+        for name in object_keys(e, "env")? {
+            if e.get_view(name) is .Some(item) { env.push(parse_entry(name, item)?) }
+        }
+    } else if extends.is_none() { fail err("config needs an env object") }
+    Config { extends, vars, regions, paths, env }
 }
 
 /// Resolves every var: `--var` first, then its `from` list in order. Empty env vars and files count
 /// as unset. A var nothing sets is left out and only fails where a template uses it.
-pub fn resolve_vars(decls: Vec<VarDecl>, given: Map<str, str>, dir: str) -> Map<str, Var>
+pub fn resolve_vars(decls: Vec<VarDecl>, given: Map<str, str>) -> Map<str, Var>
     needs { std.sys.Env, std.sys.Fs } fails { Error }
 {
     for name in given.keys_view() {
@@ -213,11 +239,16 @@ pub fn resolve_vars(decls: Vec<VarDecl>, given: Map<str, str>, dir: str) -> Map<
             if found.is_some() { break }
             found = match s {
                 .Env(name) => std.sys.Env.var_non_empty(name),
-                .File(path) => read_var_file(join_path(dir, path))?,
+                .File(path) => read_var_file(path)?,
                 .Value(text) => .Some(text.clone()),
             }
         }
-        if found is .Some(raw) { out.insert(d.name.clone(), Var.parse(d.name, d.kind, raw)?) }
+        if found is .Some(raw) {
+            let v = try { Var.parse(d.name, d.kind, raw)? } catch {
+                Error { msg } => fail err(if d.parent is .Some(file) { "$msg (declared in $file)" } else { msg }),
+            }
+            out.insert(d.name.clone(), v)
+        }
     }
     out
 }

@@ -28,7 +28,7 @@ Declare a var once, then use it in `env` as `{name}`:
 `--var` always wins. Otherwise, envfuse takes the first item in `from` that has a value:
 
 - `env` reads an environment variable.
-- `file` reads a whole file, with the path relative to the config.
+- `file` reads a whole file, with the path relative to the config that declares the var.
 - `value` is a fixed value.
 
 An empty variable or file counts as having no value.

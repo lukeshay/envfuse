@@ -9,13 +9,14 @@ envfuse reads `envfuse.json` from the current folder, or the nearest parent that
 
 | Key | What it's for |
 |---|---|
-| `env` | The [variables to set](#variables). Required |
+| `env` | The [variables to set](#variables). Required, unless there's an `extends` |
 | `envFrom` | [SSM paths](#every-parameter-under-a-path) to load every parameter from |
 | `vars` | [Values to reuse](03-vars.md) in `env`, such as the environment's name |
 | `defaults` | [Settings for the sources](#defaults) |
+| `extends` | [Another config to build on](#share-config-between-folders) |
 | `$schema` | Gives you completion and checks in your editor |
 
-[This example](https://github.com/lukeshay/envfuse/blob/main/examples/envfuse.json) shows every feature.
+[This example](https://github.com/lukeshay/envfuse/blob/main/examples/envfuse.json) shows every feature except `extends`.
 
 ## Variables
 
@@ -80,7 +81,7 @@ To load every SSM parameter under a path without listing each one, add the path 
 }
 ```
 
-Each parameter sets the variable named after the last part of its name, so `/app/dev/API_KEY` sets `API_KEY`. Only those directly under the path count, not those in deeper levels. `env` is still required, but it can be empty.
+Each parameter sets the variable named after the last part of its name, so `/app/dev/API_KEY` sets `API_KEY`. Only those directly under the path count, not those in deeper levels. `env` is still required, unless there's an `extends`, but it can be empty.
 
 An address is `ssm:///`, a path, then `/*`. An item can also be an object with `from`, `include` and `optional`, which work [as they do in `env`](#variables). A path with no parameters is an error, unless it's `optional`.
 
@@ -107,6 +108,56 @@ A path is always read in full, even the parameters that another place wins over.
   }
 }
 ```
+
+## Share config between folders
+
+`extends` takes everything from another config. In a monorepo, put what's shared at the top:
+
+```json title="envfuse.json"
+{
+  "vars": {
+    "env": { "from": [{ "env": "ENVIRONMENT" }, { "file": ".environment" }, { "value": "dev" }] }
+  },
+  "defaults": { "ssm": { "region": "us-east-1" } },
+  "env": {
+    "SENTRY_DSN": "ssm:///shared/{env}/SENTRY_DSN",
+    "LOG_LEVEL": { "default": "info" }
+  }
+}
+```
+
+Then add to it in each app:
+
+```json title="apps/web/envfuse.json"
+{
+  "extends": "../../envfuse.json",
+  "env": {
+    "API_KEY": "ssm:///web/{env}/API_KEY",
+    "LOG_LEVEL": { "default": "debug" }
+  }
+}
+```
+
+In `apps/web`, this sets `SENTRY_DSN`, `LOG_LEVEL` as `debug`, and `API_KEY`. envfuse never inherits from a parent folder's config unless you add `extends`.
+
+- The path is relative to the config it's in. It can't be a URL, and there can only be one, but that config can extend another.
+- A var or variable with the same name replaces the whole inherited one. `defaults` are replaced one source at a time.
+- Paths in `envFrom` are added after the inherited ones, so they win over those. An inherited path can't be dropped, but `env` can [leave a variable out](#every-parameter-under-a-path).
+- Inherited variables use the final vars, so declaring `env` again changes their addresses too.
+- A var's `file` is relative to the config that declares it.
+
+To drop an inherited variable, turn it off:
+
+```json title="apps/web/envfuse.json"
+{
+  "extends": "../../envfuse.json",
+  "env": {
+    "SENTRY_DSN": { "default": "", "include": false }
+  }
+}
+```
+
+It needs the `default` because every variable must have that or a `from`.
 
 ## Editor support
 

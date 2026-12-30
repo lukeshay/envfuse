@@ -136,6 +136,32 @@ test "check says where each variable comes from" {
     assert report(conf.env, wants, ["F"], got) == "A     found         ssm:///a\nLONG  default       ssm:///b\nC     skipped       ssm:///c\nD     missing       ssm:///d\nE     default\nF     already set\nG     not included\n"
 }
 
+test "a config's own entries replace the ones it inherits" {
+    let parent = Config.parse("{\"extends\":\"../base.json\",\"vars\":{\"env\":{\"type\":\"number\",\"from\":[{\"value\":1}]},\"x\":{}},\"env\":{\"A\":\"ssm:///a\",\"B\":{\"from\":\"ssm:///b\",\"optional\":true},\"C\":\"ssm:///c\"}}")?
+    let child = Config.parse("{\"extends\":\"../envfuse.json\",\"vars\":{\"y\":{},\"env\":{}},\"env\":{\"D\":\"ssm:///d\",\"B\":{\"default\":\"b\"}}}")?
+    let both = merge(parent, child)
+    assert both.extends == .Some("../base.json")
+    let names: Vec<str> = []
+    for v in both.vars { names.push(v.name.clone()) }
+    for e in both.env { names.push(e.name.clone()) }
+    assert names == ["env", "x", "y", "A", "B", "C", "D"]
+    // The whole entry is replaced, not just the keys that both have.
+    assert both.vars[0].kind == .String && both.vars[0].from.is_empty()
+    assert both.env[1].from.is_none() && both.env[1].fallback == .Some("b") && both.env[1].optional is .Fixed(false)
+}
+
+test "each source's defaults are inherited separately" {
+    let parent = Config.parse("{\"defaults\":{\"ssm\":{\"region\":\"p1\"},\"secretsmanager\":{\"region\":\"p2\"}},\"env\":{}}")?
+    let child = Config.parse("{\"extends\":\"p\",\"defaults\":{\"ssm\":{\"region\":\"c1\"},\"secretsmanager\":{}}}")?
+    let both = merge(parent, child)
+    assert both.regions.ssm == .Some("c1") && both.regions.secrets == .Some("p2") && both.extends.is_none()
+}
+
+test "env is only optional with extends" {
+    assert Config.parse("{\"extends\":\"a.json\"}")?.env.is_empty()
+    for bad in ["{}", "{\"extends\":\"\"}", "{\"extends\":[\"a\"]}", "{\"extends\":null,\"env\":{}}"] { assert (try Config.parse(bad)).is_err() }
+}
+
 test "exports are quoted for each format" {
     provide { std.sys.Host } {
         assert format_env([("A", "x y"), ("B", "it's $$5")], .Shell)? == "export A='x y'\nexport B='it'\\''s $$5'\n"

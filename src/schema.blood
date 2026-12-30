@@ -8,10 +8,15 @@ pub const SCHEMA: str = """
   "$$id": "https://github.com/lukeshay/envfuse/releases/latest/download/envfuse.schema.json",
   "title": "envfuse config",
   "type": "object",
-  "required": ["env"],
+  "anyOf": [{ "required": ["env"] }, { "required": ["extends"] }],
   "additionalProperties": false,
   "properties": {
     "$$schema": { "type": "string" },
+    "extends": {
+      "description": "Another config to take vars, defaults, envFrom and env from. The path is relative to this config, and what's here wins.",
+      "type": "string",
+      "minLength": 1
+    },
     "vars": {
       "description": "Values for {name} templates. Set one with --var name=value, or list where to look.",
       "type": "object",
