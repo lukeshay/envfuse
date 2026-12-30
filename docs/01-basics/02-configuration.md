@@ -10,6 +10,7 @@ envfuse reads `envfuse.json` from the current folder, or the nearest parent that
 | Key | What it's for |
 |---|---|
 | `env` | The [variables to set](#variables). Required, unless there's an `extends` |
+| `envFrom` | [SSM paths](#every-parameter-under-a-path) to load every parameter from |
 | `vars` | [Values to reuse](03-vars.md) in `env`, such as the environment's name |
 | `defaults` | [Settings for the sources](#defaults) |
 | `extends` | [Another config to build on](#share-config-between-folders) |
@@ -41,7 +42,7 @@ Each value is either where to find it, or an object:
 
 `optional` and `include` take `true`, `false` or a [condition](03-vars.md#expressions).
 
-A variable that's already set in your environment, and not empty, is left as it is and never fetched.
+A variable that's already set in your environment, and not empty, is left as it is and never fetched. With [`envFrom`](#every-parameter-under-a-path) it's also left as it is, but its parameter is still fetched.
 
 ## Sources
 
@@ -65,6 +66,35 @@ A variable that's already set in your environment, and not empty, is left as it 
 A secret is fetched once, however many of its keys you use. A key that's missing or `null` counts as not found, so `default` and `optional` work. Keys that hold a list or an object give you its JSON.
 
 You always get the current version. Binary secrets aren't supported.
+
+## Every parameter under a path
+
+To load every SSM parameter under a path without listing each one, add the path to `envFrom`:
+
+```json title="envfuse.json"
+{
+  "envFrom": [
+    "ssm:///app/{env}/*",
+    { "from": "ssm:///shared/*", "include": "{ci}", "optional": true }
+  ],
+  "env": {}
+}
+```
+
+Each parameter sets the variable named after the last part of its name, so `/app/dev/API_KEY` sets `API_KEY`. Only those directly under the path count, not those in deeper levels. `env` is still required, unless there's an `extends`, but it can be empty.
+
+An address is `ssm:///`, a path, then `/*`. An item can also be an object with `from`, `include` and `optional`, which work [as they do in `env`](#variables). A path with no parameters is an error, unless it's `optional`.
+
+If more than one place has a variable, the first of these wins:
+
+1. Your environment, if it's already set and not empty
+2. `env`. To leave a variable out, give it `"include": false` there, with any `from` or `default`
+3. The last path in `envFrom` that has it
+
+A path is always read in full, even the parameters that another place wins over. `envfuse set` only works for variables in `env`.
+
+> [!WARNING]
+> With `envFrom`, your config no longer shows exactly what gets set. Anyone who can create a parameter under the path can set a variable for your command, including ones that change how programs run, such as `PATH` or `LD_PRELOAD`. Only use a path that your team alone can write to. `envfuse check` shows what a path sets.
 
 ## Defaults
 
@@ -112,6 +142,7 @@ In `apps/web`, this sets `SENTRY_DSN`, `LOG_LEVEL` as `debug`, and `API_KEY`. en
 
 - The path is relative to the config it's in. It can't be a URL, and there can only be one, but that config can extend another.
 - A var or variable with the same name replaces the whole inherited one. `defaults` are replaced one source at a time.
+- Paths in `envFrom` are added after the inherited ones, so they win over those. An inherited path can't be dropped, but `env` can [leave a variable out](#every-parameter-under-a-path).
 - Inherited variables use the final vars, so declaring `env` again changes their addresses too.
 - A var's `file` is relative to the config that declares it.
 

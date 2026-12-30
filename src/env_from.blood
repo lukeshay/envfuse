@@ -1,0 +1,80 @@
+/// `envFrom`: sets a variable for every parameter under an SSM path.
+namespace envfuse
+
+/// One path still to list.
+pub struct PathWant {
+    /// Where it is in the config.
+    pub at: str
+    /// Without the `/*`.
+    pub path: str
+    pub optional: bool
+}
+
+/// The path in `ssm:///<path>/*`. An empty part is refused, as a var that's empty by mistake could
+/// otherwise turn the path into the root, or into its parent.
+pub fn parse_path(uri: str) -> str fails { Error } {
+    if !uri.starts_with("ssm:///") || !uri.ends_with("/*") { fail err("\"$uri\" must look like ssm:///path/*") }
+    let path: str = uri["ssm://".len()..uri.len() - 1].clone()
+    if path == "/" { fail err("\"$uri\" would load every parameter in the account; give a path") }
+    if path.contains("//") { fail err("\"$uri\" has an empty part") }
+    if path.contains("*") { fail err("\"$uri\" can only have a * at the end") }
+    path[0..path.len() - 1].clone()
+}
+
+/// The included paths. The rest of an item that isn't included is never looked at.
+pub fn plan_paths(items: Vec<PathEntry>, vars: Map<str, Var>) -> Vec<PathWant> fails { Error } {
+    let out: Vec<PathWant> = []
+    for item in items {
+        try {
+            if !item.include.is_on(vars)? { continue }
+            out.push(PathWant { at: item.label(), path: parse_path(render(item.from, vars)?)?, optional: item.optional.is_on(vars)? })
+        } catch { Error { msg } => fail err("${item.label()}: $msg") }
+    }
+    out
+}
+
+/// Adds the path as if it were one variable, for reporting it when there's nothing to list.
+pub fn PathWant.add_itself(p: PathWant, mut entries: Vec<EnvEntry>, mut wants: Vec<Want>) needs { std.sys.Env } {
+    add_want(p.at, "${p.path}/*", p.optional, mut entries, mut wants)
+}
+
+/// Lists each path, then adds its variables as if `env` had them, along with their values. A path
+/// with no parameters is added as itself, so that it's reported like any other missing value.
+pub fn load_paths(c: Creds, area: str, paths: Vec<PathWant>, mut entries: Vec<EnvEntry>, mut wants: Vec<Want>, mut found: Map<str, str>, mut plain: Vec<str>)
+    needs { http.Client, std.sys.Env, std.sys.Clock } fails { Error }
+{
+    let listed: Vec<(str, str)> = []
+    for p in paths {
+        let params = ssm_by_path(c, area, p.path, mut found, mut plain)?
+        if params.is_empty() { p.add_itself(mut entries, mut wants) }
+        for param in params { listed.push((param[p.path.len() + 1..].clone(), param.clone())) }
+    }
+    for v in pick(listed, entries)? {
+        add_want(v.0, v.1, false, mut entries, mut wants)
+    }
+}
+
+/// The variables to add, from each one's name and parameter. The last of a name wins, and `entries`
+/// wins over them all, even with an entry that isn't included.
+pub fn pick(listed: Vec<(str, str)>, entries: Vec<EnvEntry>) -> Vec<(str, str)> fails { Error } {
+    let names: Vec<str> = []
+    let params: Map<str, str> = Map.new()
+    for v in listed {
+        if !is_env_name(v.0) { fail err("${v.1} doesn't end in a valid variable name") }
+        let known = false
+        for e in entries { if e.name == v.0 { known = true } }
+        if known { continue }
+        if !names.contains(v.0) { names.push(v.0.clone()) }
+        params.insert(v.0.clone(), v.1.clone())
+    }
+    let out: Vec<(str, str)> = []
+    for name in names { if params.get_cloned(name) is .Some(param) { out.push((name.clone(), param)) } }
+    out
+}
+
+/// Like `plan`, leaves a variable that's already set out of `wants`.
+priv fn add_want(name: str, param: str, optional: bool, mut entries: Vec<EnvEntry>, mut wants: Vec<Want>) needs { std.sys.Env } {
+    let ref = Ref { source: .Ssm, name: param.clone(), key: .None }
+    entries.push(EnvEntry { name: name.clone(), from: .Some(ref.uri()), include: .Fixed(true), optional: .Fixed(optional), fallback: .None })
+    if std.sys.Env.var_non_empty(name).is_none() { wants.push(Want { env: name.clone(), ref: .Some(ref), optional, fallback: .None }) }
+}

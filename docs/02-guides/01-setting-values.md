@@ -31,6 +31,6 @@ In Secrets Manager, an existing secret gets a new version and keeps its KMS key.
 
 To use `set` where there's no terminal, add `--yes`.
 
-You can't set a variable that has no `from`, is pinned to a version or label, or uses an ARN.
+You can't set a variable that isn't in `env`, even if it comes from a path in `envFrom`, or one that has no `from`, is pinned to a version or label, or uses an ARN.
 
 It also needs [more AWS permissions](02-aws.md#permissions) than reading does.

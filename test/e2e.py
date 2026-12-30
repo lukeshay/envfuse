@@ -27,6 +27,11 @@ PARAMS = {f"/app/dev/P{i}": f"value-{i}" for i in range(25)}
 PARAMS |= {"/app/dev/DATABASE_URL": "db", "shared-api-key": "shared", "/app/dev/SIGNING_KEY": "sign", "/app/dev/DEBUG_TOKEN": "dbg"}
 PARAMS["/app/dev/PLAIN"] = "plain-value"
 PARAMS["/app/dev/TRICKY"] = "line1\nline2\t\"q\" $HOME é = {x}"
+# For envFrom, with more in the levels above and below /many/dev.
+PARAMS |= {f"/many/dev/M{i}": f"many-{i}" for i in range(23)} | {"/many/TOO_HIGH": "no", "/many/dev/deep/TOO_LOW": "no", "/many/developer/OTHER": "no"}
+PARAMS |= {"/one/A": "one-a", "/one/B": "one-b", "/one/PLAIN": "one-plain", "/one/LIST": "one,list", "/two/B": "two-b", "/two/C": "two-c", "/odd/api-key": "odd"}
+PARAMS["/shared/dev/REGION_NAME"] = "home"
+PLAIN_TYPES = {"/one/PLAIN": "String", "/one/LIST": "StringList"}
 # What DescribeParameters knows of the parameters that `set` updates.
 KEPT = {
     "/app/dev/CUSTOM": {"Type": "SecureString", "KeyId": "alias/mine", "DataType": "text", "Tier": "Advanced", "Version": 7},
@@ -160,6 +165,24 @@ class Fake(BaseHTTPRequestHandler):
                     found.append(p)
             got = known | {p["Name"] + p.get("Selector", "") for p in found}
             return self.reply(200, {"Parameters": found[::-1], "InvalidParameters": [n for n in asked["Names"] if n not in got]})
+        if self.headers.get("X-Amz-Target") == "AmazonSSM.GetParametersByPath":
+            key, asked = self.signer(raw, "ssm"), json.loads(body)
+            path, token = asked.get("Path", ""), asked.pop("NextToken", None)
+            log.append(f"path:{path}:{self.headers['Authorization'].split('/')[2]}")
+            if asked != {"Path": path, "Recursive": False, "WithDecryption": True, "MaxResults": 10} or not re.fullmatch("(/[^/*]+)+", path):
+                problems.append(f"bad GetParametersByPath input {asked}")
+            if flaky.get("ssm", 0) > 0:
+                flaky["ssm"] -= 1
+                return self.reply(400, {"__type": "ThrottlingException", "message": "Rate exceeded"})
+            if key == "DENIED":
+                return self.reply(400, {"__type": "AccessDeniedException", "Message": "User is not authorized"})
+            found = [n for n in PARAMS if n.startswith(path + "/") and "/" not in n[len(path) + 1:]]
+            # Like the real one, which can give an empty page before the ones with the answer.
+            if token is None:
+                return self.reply(200, {"Parameters": [], "NextToken": '0"'})
+            at = int(token.rstrip('"'))
+            page = [{"Name": n, "Value": PARAMS[n], "Type": PLAIN_TYPES.get(n, "SecureString"), "Version": 1} for n in found[at:at + 10]]
+            return self.reply(200, {"Parameters": page, **({"NextToken": f'{at + 10}"'} if at + 10 < len(found) else {})})
         if self.headers.get("X-Amz-Target") == "AmazonSSM.DescribeParameters":
             key, asked = self.signer(raw, "ssm"), json.loads(body)
             if key == "DENIED":
@@ -311,7 +334,7 @@ class Home:
 
 
 def run(home, args, env=None, **kw):
-    return subprocess.run([BIN, *args], cwd=home.dir, env=home.env(env or {}), capture_output=True, text=True, timeout=60, **kw)
+    return subprocess.run([BIN, *args], cwd=home.dir, env=home.env(env or {}), capture_output=True, timeout=60, **{"text": True, **kw})
 
 
 failed = 0
@@ -527,8 +550,10 @@ def cli():
     ]:
         r = go(bad, ["--", "true"])
         check(f"config: {name}", r.returncode == 1 and why in r.stderr, r)
+    paths(go)
     checking(go)
     exporting(go)
+    exporting_to_github(go)
     starting()
     masking(go)
     secrets(go)
@@ -537,6 +562,63 @@ def cli():
     h = Home(files={"sub/deep/x": ""})
     r = subprocess.run([BIN, "--", "printenv", "WHO"], cwd=os.path.join(h.dir, "sub/deep"), env=h.env(ENV), capture_output=True, text=True)
     check("config is found in a parent folder", r.stdout == "ENV\n", r)
+
+
+def paths(go):
+    dump = ["--", sys.executable, "-c", "import os, json; print(json.dumps(dict(os.environ)))"]
+
+    def got(r, *names):
+        env = json.loads(r.stdout or "{}")
+        return {k: env[k] for k in names if k in env}
+
+    names = [f"M{i}" for i in range(23)]
+    conf = {"vars": {"env": {}}, "defaults": {"ssm": {"region": "eu-west-1"}}, "envFrom": ["ssm:///many/{env}/*"], "env": {}}
+    log.clear()
+    r = go(conf, ["--var", "env=dev", *dump], env={"AWS_REGION": ""})
+    check("a path loads what's directly under it, across pages", got(r, *names, "TOO_HIGH", "TOO_LOW", "OTHER", "deep") == {f"M{i}": f"many-{i}" for i in range(23)}, r)
+    check("each page is one call, in SSM's region", log == ["path:/many/dev:eu-west-1"] * 4, log)
+    two = {"envFrom": ["ssm:///one/*", {"from": "ssm:///two/*"}], "env": {}}
+    r = go(two, dump, env={"C": "mine", "A": ""})
+    check("a later path wins over an earlier one, and the environment over both", got(r, "A", "B", "C") == {"A": "one-a", "B": "two-b", "C": "mine"}, r)
+    r = go({**two, "env": {"A": {"default": "x", "include": False}, "B": "ssm:///app/dev/P1", "D": "ssm:///one/A"}}, dump)
+    check("env wins over a path, and can leave a variable out", got(r, "A", "B", "C", "D") == {"B": "value-1", "C": "two-c", "D": "one-a"}, r)
+    r = go({**two, "env": {"C": {"from": "ssm:///nope", "optional": True}}}, dump)
+    check("env wins even if it finds nothing", "C" not in got(r, "C") and r.returncode == 0, r)
+    log.clear()
+    r = go({"envFrom": [{"from": "ssm:///one/*", "include": False}, {"from": "{unset}", "include": "{1 > 2}"}], "env": {}}, dump)
+    check("paths not included aren't listed", r.returncode == 0 and log == [] and got(r, "A") == {}, (r, log))
+    r = go({"envFrom": ["ssm:///none/*"], "env": {"X": "ssm:///nope"}}, dump)
+    check("an empty path is an error, along with other missing values", r.returncode == 1 and r.stdout == "" and "envFrom[0] (ssm:///none/*)" in r.stderr and "X (ssm:///nope)" in r.stderr, r)
+    r = go({"envFrom": [{"from": "ssm:///none/*", "optional": "{true}"}, "ssm:///two/*"], "env": {}}, dump)
+    check("unless it's optional", r.returncode == 0 and got(r, "C") == {"C": "two-c"}, r)
+    flaky["ssm"] = 2
+    r = go(two, dump)
+    check("throttled paths are retried", got(r, "C") == {"C": "two-c"}, r)
+    denied = {"AWS_ACCESS_KEY_ID": "DENIED", "AWS_SECRET_ACCESS_KEY": "secret-DENIED"}
+    r = go({"envFrom": [{"from": "ssm:///one/*", "optional": True}], "env": {}}, dump, env=denied)
+    check("denied access to a path is an error, even if optional", r.returncode == 1 and "GetParametersByPath failed (credentials from env): AccessDeniedException" in r.stderr and "secret-DENIED" not in r.stderr, r)
+
+    conf = {"envFrom": ["ssm:///one/*", "ssm:///two/*", {"from": "ssm:///none/*", "optional": True}], "env": {"P1": "ssm:///app/dev/P1", "A": {"default": "x", "include": False}}}
+    r = go(conf, ["check"], env={"C": "mine"})
+    lines = [l.split(maxsplit=1) for l in r.stdout.splitlines()]
+    check("check lists what came from a path after env", r.returncode == 0 and lines[:2] == [["P1", "found         ssm:///app/dev/P1"], ["A", "not included"]] and sorted(lines[2:]) == [
+        ["B", "found         ssm:///two/B"], ["C", "already set"], ["LIST", "found         ssm:///one/LIST"], ["PLAIN", "found         ssm:///one/PLAIN"], ["envFrom[2]", "skipped       ssm:///none/*"]], r)
+    check("check shows no values from a path", not any(v in r.stdout + r.stderr for v in ("one-", "two-", "one,list", "mine")), r)
+    r = go({"envFrom": ["ssm:///none/*"], "env": {}}, ["check"])
+    check("check fails if a path is empty", r.returncode == 1 and r.stdout == "envFrom[0]  missing       ssm:///none/*\n" and "envFrom[0] (ssm:///none/*)" in r.stderr, r)
+    r = go(conf, ["export", "--format", "json"], env={"C": "mine", "A": "mine"})
+    check("export includes paths, and what's already set", r.returncode == 0 and list(json.loads(r.stdout or "{}").items())[0] == ("P1", "value-1")
+          and json.loads(r.stdout) == {"P1": "value-1", "B": "two-b", "C": "mine", "LIST": "one,list", "PLAIN": "one-plain"}, r)
+    r = go({"envFrom": ["ssm:///odd/*"], "env": {}}, ["export"])
+    check("export names a parameter that isn't a plain name", r.returncode == 1 and "api-key can't be exported" in r.stderr and r.stdout == "", r)
+    r = go(conf, dump, env={"C": "mine", "GITHUB_ACTIONS": "true"})
+    check("only secrets that were used are masked", r.returncode == 0 and sorted(r.stderr.splitlines()) == ["::add-mask::two-b", "::add-mask::value-1"], r)
+    r = go(conf, ["set", "B", "v", "-y"])
+    check("set only takes names in env", r.returncode == 1 and "B is not in env" in r.stderr, r)
+    r = go({"env": {"A": "ssm:///one/*"}}, ["--", "true"])
+    check("a * in env points to envFrom", r.returncode == 1 and "env.A: " in r.stderr and "envFrom" in r.stderr, r)
+    r = go({"vars": {"env": {}}, "envFrom": ["ssm:///{env}/*"], "env": {}}, ["--var", "env=", "--", "true"])
+    check("an empty var can't turn a path into the root", r.returncode == 1 and "envFrom[0]: " in r.stderr and problems == [], r)
 
 
 def checking(go):
@@ -578,6 +660,44 @@ def exporting(go):
     check("docker values aren't quoted", r.stdout == f"MINE=mine\nP1=value-1\nTRICKY=a b\nDB_PASS={want['DB_PASS']}\n", r)
     r = go(conf, ["export"])
     check("export fails if a value is missing", r.returncode == 1 and r.stdout == "" and "MINE (ssm:///nope)" in r.stderr, r)
+
+
+def read_github_env(data):
+    """Reads the file that $GITHUB_ENV names, as GitHub documents it: NAME=value, or NAME<<DELIMITER,
+    lines, DELIMITER. Splits on \\n alone, so that a stray \\r shows up."""
+    out, lines = {}, iter(data.decode().split("\n"))
+    for line in lines:
+        name, mark, end = line.partition("<<")
+        if mark and "=" not in name:
+            value = []
+            while (part := next(lines)) != end:
+                value.append(part)
+            out[name] = "\n".join(value)
+        elif line:
+            name, _, out[name] = line.partition("=")
+    return out
+
+
+def exporting_to_github(go):
+    tricky = {"PLAIN": "x", "EMPTY": "", "LINES": "a\nb", "ENDS": "a\n", "ENDS_TWICE": "a\n\n", "STARTS": "\n\na", "ONLY": "\n", "SPACES": " \ta ", "PERCENT": "100%0A%25 %",
+              "QUOTES": "it's \"$HOME\" `id` \\", "UNICODE": "é 日本 \U0001f511 \u2028x", "INJECT": "x\nEVIL=1\nEVIL<<EOF\n1\nEOF", "GITHUB_TOKEN": "t"}
+    github = ["export", "--format", "github"]
+    conf = {"env": {"MINE": "ssm:///nope", "TRICKY": "ssm:///app/dev/TRICKY", "TLS_KEY": "secretsmanager://app/dev/tls-key", **{k: {"default": v} for k, v in tricky.items()}}}
+    want = {"MINE": "mine", "TRICKY": PARAMS["/app/dev/TRICKY"], "TLS_KEY": SECRETS["app/dev/tls-key"], **tricky}
+    # In bytes, as text mode would hide a \\r.
+    r = go(conf, github, env={"MINE": "mine"}, text=False)
+    got = read_github_env(b"OLD=1\n" + r.stdout) if r.returncode == 0 else {}
+    check("GitHub reads the export back", list(got.items()) == [("OLD", "1"), *want.items()], r)
+    check("the export for GitHub has no carriage returns", r.returncode == 0 and b"\r" not in r.stdout, r)
+    again = go(conf, github, env={"MINE": "mine"}, text=False)
+    ends = [set(re.findall(rb"<<(envfuse_[0-9a-f-]{36})\n", x.stdout)) for x in (r, again)]
+    check("each variable has its own delimiter, new on each run", [len(e) for e in ends] == [len(want)] * 2 and not ends[0] & ends[1], ends)
+    r = go({"env": {"TOKEN": "secretsmanager://app/dev/token"}}, github, env={"GITHUB_ACTIONS": "true"})
+    check("the export for GitHub masks, but not in the file", r.stderr == "::add-mask::plain-token\n" and "::add-mask::" not in r.stdout and "plain-token" in r.stdout, r)
+    for name, value, why in [("NODE_OPTIONS", "hunter2", "GitHub doesn't let a step set NODE_OPTIONS"), ("GITHUB_SHA", "hunter2", "GITHUB_SHA can't be exported"),
+                             ("RUNNER_OS", "hunter2", "RUNNER_OS can't be exported"), ("A-B", "hunter2", "A-B can't be exported"), ("CRLF", "hunter2\r\nx", "the value of CRLF has a carriage return")]:
+        r = go({"env": {"FIRST": {"default": "x"}, name: {"default": value}}}, github)
+        check(f"the export for GitHub refuses {name}, and prints nothing", r.returncode == 1 and r.stdout == "" and why in r.stderr and "hunter2" not in r.stderr, r)
 
 
 def starting():
@@ -706,6 +826,11 @@ def extending():
     r = go({**tree, "apps/shared.json": {"extends": "../envfuse.json", "env": {"P1": {"default": "shared"}, "S": {"default": "s"}}}, "apps/web/envfuse.json": {**app, "extends": "../shared.json"}}, as_json)
     check("a parent can extend another", json.loads(r.stdout or "{}") == {"P1": "shared", "P2": "mine", "TOKEN": "plain-token", "S": "s", "PORT": "3000"}, r)
 
+    r = go({"envfuse.json": {"envFrom": ["ssm:///one/*"], "env": {"LIST": {"default": "root"}}}, "apps/web/envfuse.json": {"extends": "../../envfuse.json", "envFrom": ["ssm:///two/*"], "env": {"PLAIN": {"default": "", "include": False}}}}, as_json)
+    check("a config's paths are added after the inherited ones", json.loads(r.stdout or "{}") == {"LIST": "root", "A": "one-a", "B": "two-b", "C": "two-c"}, r)
+    r = go({"envfuse.json": {"envFrom": ["ssm:///none/*"], "env": {}}, "apps/web/envfuse.json": {"extends": "../../envfuse.json", "envFrom": ["ssm:///none/*"]}}, ["check"])
+    check("an inherited path names its config", r.returncode == 1 and re.search(r"\n  envFrom\[0\] \(in .*envfuse.json\) \(ssm:///none/\*\)\n  envFrom\[0\] \(ssm:///none/\*\)", r.stderr), r)
+
     inherits = "envfuse.json, which it extends"
     for name, files, whys in [
         ("a config that extends itself", {"apps/web/envfuse.json": {"extends": "../web/./envfuse.json"}}, ["extends goes in a circle"]),
@@ -741,6 +866,7 @@ def schema(go):
         example = json.load(f)
     entry = lambda e: {"env": {"A": e}}
     var = lambda v: {"vars": {"a": v}, "env": {}}
+    path = lambda *items: {"envFrom": [*items], "env": {}}
     for name, conf, ok in [
         ("example", example, True), ("test config", CONFIG, True), ("empty env", {"env": {}}, True),
         ("$schema key", {"$schema": "x", "env": {}}, True), ("no env", {}, False), ("not an object", [], False),
@@ -754,6 +880,11 @@ def schema(go):
         ("include false", entry({"from": "ssm:///nope", "include": False}), True), ("include condition", entry({"default": "", "include": "{1 < 2 && 'a' == 'a'}"}), True),
         ("include number", entry({"default": "", "include": 1}), False), ("include text", entry({"default": "", "include": "true"}), False), ("include alone", entry({"include": True}), False),
         ("dashed var name", {"vars": {"log-level": {}}, "env": {}}, True), ("spaced var name", {"vars": {"a b": {}}, "env": {}}, False), ("var named true", {"vars": {"true": {}}, "env": {}}, False),
+        ("path", path("ssm:///one/*"), True), ("path in a var", {**path("{'ssm:///one/*'}"), "vars": {}}, True), ("no paths", path(), True), ("path without env", {"envFrom": []}, False),
+        ("path entry", path({"from": "ssm:///none/*", "optional": True}, {"from": "ssm:///none/*", "include": "{1 > 2}"}), True), ("path not in a list", {"envFrom": "ssm:///one/*", "env": {}}, False),
+        ("path of nothing", path({"optional": True}), False), ("path with default", path({"from": "ssm:///one/*", "default": "x"}), False), ("path number", path(5), False), ("path include text", path({"from": "ssm:///one/*", "include": "no"}), False),
+        ("root path", path("ssm:///*"), False), ("path with an empty part", path("ssm:///one//*"), False), ("path without *", path("ssm:///one/A"), False), ("path ending in part of a name", path("ssm:///one/A*"), False),
+        ("path with two *", path("ssm:///*/one/*"), False), ("path without a leading slash", path("ssm://one/*"), False), ("path of secrets", path("secretsmanager:///one/*"), False), ("* in env", entry("ssm:///one/*"), False),
         ("unknown source", entry("vault:///a"), False), ("no source", entry("/a/b"), False), ("empty name", entry("ssm://"), False),
         ("secret", entry({"from": "secretsmanager://a#b", "include": False}), True), ("empty secret name", entry("secretsmanager://"), False), ("secret key alone", entry("secretsmanager://#b"), False), ("empty secret key", entry("secretsmanager://a#"), False),
         ("secrets region", {"defaults": {"secretsmanager": {"region": "us-east-1"}}, "env": {}}, True), ("secrets region typo", {"defaults": {"secretsmanager": {"regoin": "x"}}, "env": {}}, False),
@@ -772,6 +903,8 @@ def schema(go):
                 "STRIPE_KEY": "plain-token", "DB_USER": "admin", "DB_PASSWORD": DB["password"],
                 "LOG_LEVEL": "info", "CACHE_PREFIX": "app-dev", "MAX_CONNECTIONS": "10", "APP_ENV": "dev", "PORT": "3000",
                 "TELEMETRY": "false", "PRIVILEGED_PORT": "false", "LOG_FORMAT": '{"env":"dev"}'}, x)
+            x = go(conf, ["--", "printenv", "REGION_NAME"])
+            check("example loads its path", x.stdout == "home\n", x)
             x = go(conf, ["--var", "debug=yes", "--", "sh", "-c", 'echo "$DEBUG_TOKEN|${PAGER_KEY-unset}"'])
             check("example with debug on", x.stdout == "dbg|unset\n", x)
             x = go(conf, ["--var", "env=prod", "--", "true"])

@@ -11,8 +11,10 @@ You only need the ones for the sources you use:
 
 | | SSM | Secrets Manager |
 |---|---|---|
-| Running a command | `ssm:GetParameters` | `secretsmanager:GetSecretValue` |
+| Running a command | `ssm:GetParameters`, and `ssm:GetParametersByPath` for [paths](../01-basics/02-configuration.md#every-parameter-under-a-path) | `secretsmanager:GetSecretValue` |
 | `envfuse set` | `ssm:DescribeParameters`, `ssm:PutParameter` | `secretsmanager:DescribeSecret`, `secretsmanager:PutSecretValue`, and `secretsmanager:CreateSecret` for new secrets. To set one key, `secretsmanager:GetSecretValue` too |
+
+AWS checks `ssm:GetParametersByPath` against the path itself, not the parameters under it. For `ssm:///app/dev/*`, allow it on `arn:aws:ssm:<region>:<account>:parameter/app/dev`. Allowing only `parameter/app/dev/*` isn't enough, and denying a single parameter under the path doesn't hide it.
 
 If you use your own KMS key, you also need `kms:Decrypt` to read. To set, you need `kms:Encrypt` for SSM (`kms:GenerateDataKey` in the advanced tier), or `kms:GenerateDataKey` and `kms:Decrypt` for Secrets Manager.
 

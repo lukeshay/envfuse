@@ -45,6 +45,7 @@ pub fn parse_ref(uri: str) -> Ref fails { Error } {
         }
     }
     if name.is_empty() { fail err("\"$uri\" has no name") }
+    if source == .Ssm && name.contains("*") { fail err("\"$uri\" can't have a *; to load every parameter under a path, list it in envFrom") }
     Ref { source, name, key }
 }
 
@@ -56,7 +57,7 @@ pub struct Want {
     pub fallback: Option<str>
 }
 
-priv fn Flag.is_on(f: Flag, vars: Map<str, Var>) -> bool fails { Error } {
+pub fn Flag.is_on(f: Flag, vars: Map<str, Var>) -> bool fails { Error } {
     match f {
         .Fixed(on) => on,
         .Template(t) => render_bool(t, vars)?,
@@ -134,14 +135,14 @@ priv fn names_in(wants: Vec<Want>, source: Source) -> Vec<str> {
 }
 
 /// Values by URI. AWS is only contacted when something needs it. `mask` hides the secrets from a
-/// workflow's logs.
-pub fn fetch(wants: Vec<Want>, profile: Option<str>, regions: Regions, mask: bool) -> Map<str, str> needs { Host } fails { Error } {
+/// workflow's logs. What `paths` hold is added to the end of `entries` and `wants`.
+pub fn fetch(mut wants: Vec<Want>, paths: Vec<PathWant>, mut entries: Vec<EnvEntry>, profile: Option<str>, regions: Regions, mask: bool) -> Map<str, str> needs { Host } fails { Error } {
     let out: Map<str, str> = Map.new()
     let params = names_in(wants, .Ssm)
     let secrets = names_in(wants, .Secrets)
-    if params.is_empty() && secrets.is_empty() { return out }
+    if params.is_empty() && paths.is_empty() && secrets.is_empty() { return out }
     let a = load_aws(profile)?
-    let first: Source = if params.is_empty() { .Secrets } else { .Ssm }
+    let first: Source = if params.is_empty() && paths.is_empty() { .Secrets } else { .Ssm }
     a.area = pick_region(a, first.scheme(), regions.of(first))?
     check_region(a.area)?
     let c = find_creds(a)?
@@ -149,6 +150,7 @@ pub fn fetch(wants: Vec<Want>, profile: Option<str>, regions: Regions, mask: boo
     let plain: Vec<str> = []
     let secret: Vec<str> = []
     if !params.is_empty() { found = ssm_get(c, a.area, params, mut plain)? }
+    load_paths(c, a.area, paths, mut entries, mut wants, mut found, mut plain)?
     let texts: Map<str, str> = Map.new()
     if !secrets.is_empty() {
         let area = pick_region(a, "secretsmanager", regions.secrets)?
