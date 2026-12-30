@@ -26,6 +26,7 @@ Options:
       --var <name=value> Set a var declared in the config; repeatable
       --profile <name>   AWS profile
       --format <format>  With export: dotenv (the default), docker, json or shell
+      --override         Fetch variables that are already set too, and replace their values
   -y, --yes              With set, don't ask for confirmation
 """
 
@@ -44,6 +45,7 @@ pub struct Args {
     pub format: Option<Format>
     pub init: bool = false
     pub yes: bool = false
+    pub override: bool = false
     /// What follows `set` or `init`.
     pub words: Vec<str> = []
 }
@@ -56,6 +58,7 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
         i += 1
         if word == "--" { break }
         if word == "-y" || word == "--yes" { out.yes = true; continue }
+        if word == "--override" { out.override = true; continue }
         if (out.set || out.init) && !word.starts_with("-") { out.words.push(word); continue }
         if word == "set" { out.set = true; continue }
         if word == "check" { out.check = true; continue }
@@ -99,6 +102,7 @@ pub fn parse_args(argv: Vec<str>) -> Args fails { Error } {
     if out.set && (out.words.is_empty() || out.words.len() > 2) { fail err("set needs a name and at most one value: envfuse set <NAME> [value]") }
     if out.init && out.words.len() > 1 { fail err("init takes at most one file: envfuse init [file]") }
     if out.yes && !out.set { fail err("--yes only works with set") }
+    if out.override && (out.set || out.init || out.schema || out.update || out.version) { fail err("--override only works with check, export or a command to run") }
     if out.format.is_some() && !out.export { fail err("--format only works with export") }
     out
 }
@@ -126,7 +130,7 @@ pub fn read_config(path: str, given: Map<str, str>) -> (Config, Map<str, Var>) n
 /// Everything up to the `exec`: the variables to add.
 priv fn load(path: str, a: Args) -> Vec<(str, str)> needs { Host } fails { Error } {
     let conf = read_config(path, a.vars)?
-    let wants = plan(conf.0.env, conf.1)?
+    let wants = plan(conf.0.env, conf.1, a.override)?
     settle(wants, fetch(wants, a.profile, conf.0.regions, in_workflow())?)?
 }
 

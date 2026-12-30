@@ -2,7 +2,7 @@
 namespace envfuse
 
 priv fn Outcome.word(o: Outcome) -> str {
-    match o { .Found { .. } => "found", .Default { .. } => "default", .Skipped => "skipped", .Missing => "missing" }
+    match o { .Found { .. } => "found", .Default { .. } => "default", .Kept { .. } => "already set", .Skipped => "skipped", .Missing => "missing" }
 }
 
 priv fn padded(text: str, width: u64) -> str {
@@ -35,8 +35,8 @@ pub fn report(entries: Vec<EnvEntry>, wants: Vec<Want>, taken: Vec<str>, got: Ma
 pub fn check_env(path: str, a: Args) needs { Host } fails { Error } {
     let conf = read_config(path, a.vars)?
     let taken: Vec<str> = []
-    for e in conf.0.env { if std.sys.Env.var_non_empty(e.name).is_some() { taken.push(e.name.clone()) } }
-    let wants = plan(conf.0.env, conf.1)?
+    if !a.override { for e in conf.0.env { if std.sys.Env.var_non_empty(e.name).is_some() { taken.push(e.name.clone()) } } }
+    let wants = plan(conf.0.env, conf.1, a.override)?
     let got = fetch(wants, a.profile, conf.0.regions, false)?
     std.sys.Stdio.write_out(report(conf.0.env, wants, taken, got)) ?? ()
     let _ = settle(wants, got)?

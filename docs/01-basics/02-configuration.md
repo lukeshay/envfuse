@@ -40,7 +40,15 @@ Each value is either where to find it, or an object:
 
 `optional` and `include` take `true`, `false` or a [condition](03-vars.md#expressions).
 
-A variable that's already set in your environment, and not empty, is left as it is and never fetched.
+### Variables that are already set
+
+A variable that's already set in your environment, and not empty, is left as it is and never fetched. To use the config's values instead, add `--override`:
+
+```bash
+envfuse --override -- npm start
+```
+
+A value that's found, or a `default`, then replaces the one in your environment. If neither exists, an `optional` variable keeps the value it has, and a required one is an error. Variables whose `include` is false are still left alone, and [vars](03-vars.md) can still come from your environment.
 
 ## Sources
 
